@@ -4,15 +4,28 @@ import type { NextRequest, NextResponse } from "next/server";
 import { PASS_COOKIE, VISITOR_COOKIE, REQUEST_TTL_S, passSeconds, signPass } from "./visitor-gate";
 import type { VisitorMeta } from "./visitor-store";
 
+function behindCloudflare(): boolean {
+  return (process.env.VISITOR_GATE_PROXY ?? "").trim().toLowerCase() === "cloudflare";
+}
+
 export function metaFrom(request: NextRequest): VisitorMeta {
   const h = request.headers;
-  return {
+  const base = {
     userAgent: h.get("user-agent") ?? "",
     language: (h.get("accept-language") ?? "").split(",")[0] ?? "",
     host: h.get("host") ?? "",
-    forwardedFor: h.get("x-forwarded-for") ?? "",
-    tailscaleUser: h.get("tailscale-user-login") ?? "",
   };
+  // Behind a Cloudflare Tunnel (VISITOR_GATE_PROXY=cloudflare) the edge sets CF-Connecting-IP
+  // and CF-IPCountry, overwriting anything the visitor sent; X-Forwarded-For there may carry
+  // visitor-supplied entries, and a Tailscale-User-Login is the visitor's own invention. In any
+  // other setup the CF headers are the visitor's own and are ignored.
+  const cfIp = behindCloudflare() ? h.get("cf-connecting-ip") : null;
+  if (behindCloudflare()) {
+    if (!cfIp) return { ...base, forwardedFor: "", tailscaleUser: "" };
+    const country = h.get("cf-ipcountry");
+    return { ...base, forwardedFor: country ? `${cfIp} (${country})` : cfIp, tailscaleUser: "" };
+  }
+  return { ...base, forwardedFor: h.get("x-forwarded-for") ?? "", tailscaleUser: h.get("tailscale-user-login") ?? "" };
 }
 
 /**

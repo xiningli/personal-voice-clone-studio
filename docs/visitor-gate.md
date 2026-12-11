@@ -85,6 +85,7 @@ VISITOR_GATE_SECRET=<openssl rand -base64 48>
 VISITOR_GATE_PUBLIC_URL=https://<machine>.<tailnet>.ts.net   # what the phone opens
 # VISITOR_PASS_HOURS=12   VISITOR_OWNER_PASS_DAYS=30
 # VISITOR_GATE_TRUST_PROXY_HEADERS=on   # only if the studio is reachable solely via tailscale serve
+# VISITOR_GATE_PROXY=cloudflare         # only behind a Cloudflare Tunnel (step 4b)
 
 GRAFANA_OTLP_ENDPOINT=https://otlp-gateway-prod-<region>.grafana.net/otlp
 GRAFANA_OTLP_INSTANCE_ID=<instance id>
@@ -111,6 +112,42 @@ nothing else can reach the dev server, so bind it to loopback
 ```bash
 tailscale serve --bg --https=443 https+insecure://localhost:3010
 ```
+
+### 4b. Or: a public demo behind a Cloudflare Tunnel
+
+For showing the studio to someone outside the tailnet (an interview, say), run a production build
+on loopback and publish it through a Cloudflare Tunnel:
+
+```bash
+npm run build
+npm run start:demo          # next start on 127.0.0.1:3011; only the tunnel can reach it
+```
+
+Put the gate settings in `.env.production.local` instead of `.env.local`: Next reads that file only
+in production, so the local dev server stays ungated. There, set `VISITOR_GATE_SCOPE=all`,
+`VISITOR_GATE_PUBLIC_URL=https://studio.<your-domain>`, `VISITOR_GATE_PROXY=cloudflare` and
+`VISITOR_GATE_TRUST_PROXY_HEADERS=on`. Trusting the headers is right here because only the tunnel
+can reach the loopback port and Cloudflare's edge sets `CF-Connecting-IP`/`CF-IPCountry` itself,
+overwriting anything the visitor sends. The message then shows the visitor's IP and country, and a
+`Tailscale-User-Login` header on such a request is dropped. Without `VISITOR_GATE_PROXY=cloudflare`
+the CF headers are ignored, since anyone can send them. A shorter `VISITOR_PASS_HOURS` (e.g. 2)
+suits a one-off demo. Put the Grafana and Telegram variables from step 3 in the same file and pass
+`--env-file=.env.production.local` to the scripts in steps 5 and 6.
+
+In this mode the approve and deny links are on the public internet, not on the tailnet. They are
+still signed and single-purpose, and preview fetchers are refused, but anyone who can read the
+alert's labels (your Grafana stack's metrics) can approve a waiting visitor. Keep that stack's
+access to yourself.
+
+Tunnel ingress, before the catch-all rule:
+
+```yaml
+  - hostname: studio.<your-domain>
+    service: http://127.0.0.1:3011
+```
+
+then `cloudflared tunnel route dns <tunnel> studio.<your-domain>` and restart the tunnel. Until the
+secret and public URL are set, the gate fails closed: every visitor gets "not configured".
 
 ### 5. Apply the alerting configuration
 

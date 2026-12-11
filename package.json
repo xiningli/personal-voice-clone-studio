@@ -7,6 +7,7 @@
     "dev:http": "next dev --port 3010 --hostname 0.0.0.0",
     "build": "next build",
     "start": "next start --port 3010",
+    "start:demo": "next start --port 3011 --hostname 127.0.0.1",
     "lint": "eslint"
   },
   "dependencies": {
