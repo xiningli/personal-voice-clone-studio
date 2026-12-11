@@ -143,6 +143,31 @@ export function pendingCount(): Promise<number> {
   return update((sessions) => ({ result: sessions.filter((s) => s.status === "pending").length, changed: false }));
 }
 
+/** What the OnCall pager still owes: new requests to page, settled ones whose page is still open. */
+export function forOncall(): Promise<{ toPage: VisitorSession[]; toResolve: VisitorSession[] }> {
+  return update((sessions) => ({
+    result: {
+      toPage: sessions.filter((s) => s.status === "pending" && !s.paged),
+      toResolve: sessions.filter((s) => s.status !== "pending" && s.paged === "firing"),
+    },
+    changed: false,
+  }));
+}
+
+export function markPaged(id: string, state: "firing" | "resolved"): Promise<void> {
+  return update((sessions) => {
+    const s = sessions.find((x) => x.id === id);
+    if (!s || s.paged === state) return { result: undefined, changed: false };
+    s.paged = state;
+    return { result: undefined, changed: true };
+  });
+}
+
+/** The open request with this code, for the owner's last look before letting it in. */
+export function pendingByCode(code: string): Promise<VisitorSession | null> {
+  return update((sessions) => ({ result: sessions.find((s) => s.status === "pending" && s.code === code) ?? null, changed: false }));
+}
+
 /** What the metrics pusher reports: every open request, and settled ones not yet reported. */
 export function forMetrics(): Promise<{ pending: VisitorSession[]; settled: VisitorSession[] }> {
   return update((sessions) => ({

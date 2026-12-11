@@ -11,6 +11,8 @@
 
 import { REQUEST_TTL_S, publicBaseUrl, signGrant } from "./visitor-gate";
 import { forMetrics, markReported, type VisitorSession } from "./visitor-store";
+import { proxied, visitorText } from "./visitor-labels";
+import { oncallUrl, syncOncall } from "./visitor-oncall";
 
 const PUSH_MS = 30_000;
 const SERVICE = "voice-studio";
@@ -37,24 +39,6 @@ export function grantUrl(session: VisitorSession, act: "approve" | "deny"): stri
   return token && base ? `${base}/api/visitor/grant?t=${token}` : "";
 }
 
-/**
- * Headers a visitor can set themselves. Defanged so none turns into a tappable link in the
- * plain-text Telegram message, where it would sit beside the real Approve link.
- */
-export function visitorText(value: string, max: number): string {
-  return value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/:\/\//g, ":∕∕").replace(/\./g, "․").slice(0, max);
-}
-
-/**
- * Tailscale-User-Login and X-Forwarded-For only mean something when every request arrives
- * through `tailscale serve`, which sets them. Reached directly, a visitor can send any value,
- * so they are shown as unverified unless VISITOR_GATE_TRUST_PROXY_HEADERS=on says otherwise.
- */
-export function proxied(value: string, max: number): string {
-  if (!value) return "";
-  const trusted = (process.env.VISITOR_GATE_TRUST_PROXY_HEADERS ?? "").trim().toLowerCase() === "on";
-  return trusted ? value.slice(0, max) : `unverified: ${visitorText(value, max)}`;
-}
 
 /** Label values exactly as Grafana will see them. Stable per request, so 1 and 0 land on one series. */
 export function labels(session: VisitorSession): Record<string, string> {
@@ -120,8 +104,11 @@ async function push(): Promise<void> {
   s.busy = true;
   s.again = false;
   try {
+    // OnCall first: it pages and resolves on its own record (`paged`), independent of whether
+    // the OTLP push below succeeds. `owed` keeps the loop alive until every POST went through.
+    const owed = await syncOncall();
     const { pending, settled } = await forMetrics();
-    if (!pending.length && !settled.length) {
+    if (!pending.length && !settled.length && !owed) {
       if (s.timer) clearInterval(s.timer);
       s.timer = null;
       return;
@@ -131,7 +118,7 @@ async function push(): Promise<void> {
     arm();
     const to = target();
     if (!to) {
-      if (!s.warned) console.warn("[visitor-gate] GRAFANA_OTLP_* not set: pending requests are not sent to Grafana");
+      if (!s.warned && !oncallUrl()) console.warn("[visitor-gate] neither GRAFANA_OTLP_* nor ONCALL_WEBHOOK_URL is set: nobody is told about waiting visitors");
       s.warned = true;
       await markReported(settled.map((x) => x.id));
       return;

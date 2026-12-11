@@ -27,6 +27,23 @@ visitor: /verify shows A94-U5C ── reads it out ──▶ owner's phone: /app
          /verify polls /api/visitor/status ◀── data/visitor-sessions.json: approved
 ```
 
+**Paging through Grafana OnCall (SMS, a phone call, the Grafana IRM app).** With
+`ONCALL_WEBHOOK_URL` set, every new request POSTs to an OnCall webhook integration
+(`lib/visitor-oncall.ts`) carrying the code, the visitor's IP and country, a short browser label,
+and the link `https://<public url>/approve?code=<code>`. OnCall runs the escalation chain it is
+routed to, and the owner's own notification rules (Grafana: Profile → IRM) decide how they are
+reached: push to the IRM app, SMS, a phone call that reads the code out. The page carries no
+signed token, because SMS is plain text: the link opens `/approve` with the code filled in and the
+waiting visitor shown, and still needs the owner's pass and a tap. When the request is approved,
+declined or expires, a second POST with `state: "resolved"` closes the alert group, so OnCall stops
+escalating. A failed POST is retried on the next tick.
+
+```bash
+# once; prints nothing secret, writes ONCALL_WEBHOOK_URL into the env file
+node --env-file=<file with GRAFANA_SA_TOKEN> scripts/oncall-visitor-gate.mjs \
+     --grafana https://<stack>.grafana.net --chain "<escalation chain>"
+```
+
 **Telegram, through Grafana Alerting**, for when the owner is not expecting anyone:
 
 ```
