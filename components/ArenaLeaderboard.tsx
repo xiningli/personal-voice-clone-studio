@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { BradleyTerryEntry, DuelStats, InstructStats, RaterReliability } from "@/lib/types";
 import { shortModelName } from "./ModelSwitch";
+import ArenaMethods, { Tex } from "./ArenaMethods";
 
 interface StatsResponse {
   model: string;
@@ -89,6 +90,8 @@ export default function ArenaLeaderboard({ refreshKey }: { refreshKey: number })
         </div>
       </div>
 
+      {data && <ArenaMethods bootstrap={data.bootstrap ?? 1000} pooled={data.model === "all"} />}
+
       {error && <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">{error}</div>}
 
       {data && (data.bt?.length ?? 0) === 0 ? (
@@ -102,14 +105,14 @@ export default function ArenaLeaderboard({ refreshKey }: { refreshKey: number })
               <tr>
                 <th className="text-left px-3 py-2">#</th>
                 <th className="text-left px-3 py-2">Instruction</th>
-                <th className="text-right px-3 py-2" title="Bradley-Terry log-strength, mean-centred; higher is preferred">BT score [95% CI]</th>
+                <th className="text-right px-3 py-2" title="Bradley-Terry log-strength, mean-centred; higher is preferred (Methods §2–3)">BT <span className="normal-case"><Tex>{"\\hat\\theta_i"}</Tex></span> [95% CI]</th>
                 <th className="text-right px-3 py-2">W / L</th>
                 <th className="text-right px-3 py-2">Rounds</th>
                 <th className="text-right px-3 py-2">Natural</th>
                 <th className="text-right px-3 py-2">Emotion</th>
                 <th className="text-right px-3 py-2">Like me</th>
-                <th className="text-right px-3 py-2" title="faster-whisper transcript vs the line">WER</th>
-                <th className="text-right px-3 py-2" title="CAM++ x-vector cosine vs the profile prompt">Spk-sim</th>
+                <th className="text-right px-3 py-2" title="faster-whisper transcript vs the line (Methods §6)">WER <sup className="normal-case text-gray-400">§6</sup></th>
+                <th className="text-right px-3 py-2" title="CAM++ x-vector cosine vs the profile prompt (Methods §7)">SECS <sup className="normal-case text-gray-400">§7</sup></th>
               </tr>
             </thead>
             <tbody>
