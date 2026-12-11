@@ -40,10 +40,12 @@ seconds.
 |---|---|
 | Forged or altered approval link | HMAC-SHA256 over a domain-separated payload (`grant.<body>`) with `VISITOR_GATE_SECRET` (≥ 32 chars), compared in constant time; each action (`approve`, `deny`, `owner`) is signed separately |
 | Old link reused | The token expires with its request (15 min). A settled request cannot be re-settled: a second tap only reports what happened |
+| An approved request id replayed later to mint passes | An approval turns into a pass only within 15 minutes of the tap; after that only the pass itself (12 h) counts |
+| Open redirect via `/verify?next=` | `next` is resolved with `new URL()` and kept only if it stays on the same origin |
 | Forged pass cookie | Same HMAC (`pass.<sid>.<exp>`), httpOnly, SameSite=Lax, Secure over HTTPS, 12 h (`VISITOR_PASS_HOURS`) |
 | Visitor sends `Host: evil.example` so the owner taps a real token into an attacker's site | Links are built only from the configured `VISITOR_GATE_PUBLIC_URL`, never from the request |
-| Telegram's link preview opens the approval link | Previews are disabled on the contact point, the link is on the tailnet (Telegram cannot reach it), and bot user agents are refused |
-| A visitor floods the owner's phone | At most 10 requests wait at once (`429` after that); a denied visitor gets the refusal again for 15 minutes instead of a new code |
+| Telegram's link preview opens the approval link | Previews are disabled on the contact point, the link is on the tailnet (Telegram cannot reach it), and named preview fetchers (TelegramBot, Slackbot, …) are refused |
+| A visitor floods the owner's phone | At most 10 requests wait at once (`429` after that); a denied visitor gets the refusal again for 15 minutes instead of a new code; an approved visitor who reloads is let in, not paged again |
 | Misconfiguration | Gate on but no secret or public URL: nobody passes (fail closed), and `/verify` says the gate is not configured |
 
 **Grafana sees the links.** The signed approve/deny URLs travel as metric labels, so anyone who
@@ -52,9 +54,9 @@ can also reach the tailnet. That is acceptable for a one-owner stack. Do not reu
 where Grafana is shared.
 
 **Scope.** `VISITOR_GATE_SCOPE=arena` (the default) gates the arena page, `/api/arena/*` and
-`/audio/arena/*`. Every other page and API stays as open as it is today. With the dev server
-bound to `0.0.0.0`, that includes voice profiles and `/api/tts/generate`, which synthesizes in the
-owner's voice. Set `VISITOR_GATE_SCOPE=all` to put the whole studio behind the gate.
+`/audio/arena/*`; every other page and API is left as it is. Whenever visitors can reach the
+studio at all, set `VISITOR_GATE_SCOPE=all` so the whole studio, including synthesis, is behind
+the gate.
 
 ## Setup
 
@@ -128,7 +130,9 @@ so merge that fragment by hand on self-hosted Grafana.
 node --env-file=.env.local scripts/visitor-owner-link.mjs
 ```
 
-This prints a link that is valid for 10 minutes. Opening it gives that browser a 30-day pass.
+This prints a link that works **once**, within 10 minutes. Opening it gives that browser a
+30-day pass. The server records the link's nonce in `data/visitor-owner-grants.json`, so a
+copy left in scrollback is worthless once it has been used.
 
 ## The alert, for building it in the UI instead
 

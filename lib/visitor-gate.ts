@@ -145,8 +145,3 @@ export function newCode(): string {
   for (let i = 0; i < 6; i++) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
   return `${code.slice(0, 3)}-${code.slice(3)}`;
 }
-
-/** A redirect target from the query string, kept on this site. */
-export function safeNext(next: string | null | undefined): string {
-  return next && next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : "/arena";
-}

@@ -6,36 +6,25 @@
 import fs from "fs/promises";
 import path from "path";
 import { MAX_PENDING, REQUEST_TTL_S, newCode, newSessionId } from "./visitor-gate";
+import type { VisitorMeta, VisitorSession } from "./types";
+
+export type { VisitorMeta, VisitorSession };
 
 const FILE = path.join(process.cwd(), "data", "visitor-sessions.json");
+const OWNER_FILE = path.join(process.cwd(), "data", "visitor-owner-grants.json");
 /** Settled requests are kept this long for the record, then dropped. */
 const KEEP_MS = 7 * 24 * 3600 * 1000;
 
-export type VisitorStatus = "pending" | "approved" | "denied" | "expired";
-
-export interface VisitorMeta {
-  userAgent: string;
-  language: string;
-  host: string;
-  /** X-Forwarded-For as received: set by `tailscale serve`, unverified otherwise. */
-  forwardedFor: string;
-  /** Tailscale-User-Login, set by `tailscale serve` for a tailnet user. */
-  tailscaleUser: string;
-}
-
-export interface VisitorSession {
-  id: string;
-  code: string;
-  status: VisitorStatus;
-  createdAt: string;
-  expiresAt: string;
-  settledAt?: string;
-  meta: VisitorMeta;
-  /** The settled value (0) has been pushed to Grafana, so the alert can resolve. */
-  reported?: boolean;
-}
-
 export class TooManyPending extends Error {}
+
+/**
+ * An approved request can be turned into a pass for this long after approval, by the visitor's
+ * own poll or a reload. After that only the pass itself counts: a request id kept from the
+ * cookie cannot mint new passes for the 7 days the record is kept.
+ */
+export function claimable(s: VisitorSession, now = Date.now()): boolean {
+  return s.status === "approved" && !!s.settledAt && now - Date.parse(s.settledAt) < REQUEST_TTL_S * 1000;
+}
 
 const shared = globalThis as typeof globalThis & { __visitorStoreChain?: Promise<unknown> };
 
@@ -94,7 +83,8 @@ export function getSession(id: string | undefined): Promise<VisitorSession | nul
 export function requestAccess(existingId: string | undefined, meta: VisitorMeta): Promise<VisitorSession> {
   return update((sessions, now) => {
     const mine = existingId ? sessions.find((s) => s.id === existingId) : undefined;
-    if (mine?.status === "pending") return { result: mine, changed: false };
+    // Still waiting, or approved while the tab was closed: the same request, not a second page.
+    if (mine && (mine.status === "pending" || claimable(mine, now))) return { result: mine, changed: false };
     // A denied visitor sees the refusal for a while instead of paging the owner again at once.
     // (Clearing cookies gets round this; MAX_PENDING is the hard bound.)
     if (mine?.status === "denied" && mine.settledAt && now - Date.parse(mine.settledAt) < REQUEST_TTL_S * 1000) {
@@ -156,5 +146,30 @@ export function markReported(ids: string[]): Promise<void> {
       }
     }
     return { result: undefined, changed };
+  });
+}
+
+/**
+ * Spend an owner pass link (scripts/visitor-owner-link.mjs): true the first time its nonce is
+ * seen, false after, so a link left in scrollback or a chat is worthless once used.
+ */
+export function consumeOwnerGrant(nonce: string, exp: number): Promise<boolean> {
+  return locked(async () => {
+    let used: { nonce: string; exp: number }[] = [];
+    try {
+      const parsed = JSON.parse(await fs.readFile(OWNER_FILE, "utf-8")) as unknown;
+      if (Array.isArray(parsed)) used = parsed as typeof used;
+    } catch {
+      // No file yet.
+    }
+    const now = Math.floor(Date.now() / 1000);
+    used = used.filter((u) => u.exp >= now);
+    if (used.some((u) => u.nonce === nonce)) return false;
+    used.push({ nonce, exp });
+    await fs.mkdir(path.dirname(OWNER_FILE), { recursive: true });
+    const tmp = `${OWNER_FILE}.${process.pid}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(used), "utf-8");
+    await fs.rename(tmp, OWNER_FILE);
+    return true;
   });
 }

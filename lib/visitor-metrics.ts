@@ -83,18 +83,23 @@ export function otlpBody(points: { session: VisitorSession; value: 0 | 1 }[], no
 }
 
 const shared = globalThis as typeof globalThis & {
-  __visitorMetrics?: { timer: ReturnType<typeof setInterval> | null; warned: boolean; busy: boolean };
+  __visitorMetrics?: { timer: ReturnType<typeof setInterval> | null; warned: boolean; busy: boolean; again: boolean };
 };
 
 function state() {
-  shared.__visitorMetrics ??= { timer: null, warned: false, busy: false };
+  shared.__visitorMetrics ??= { timer: null, warned: false, busy: false, again: false };
   return shared.__visitorMetrics;
 }
 
 async function push(): Promise<void> {
   const s = state();
-  if (s.busy) return;
+  if (s.busy) {
+    // The push in flight read its snapshot before this change: send another right after it.
+    s.again = true;
+    return;
+  }
   s.busy = true;
+  s.again = false;
   try {
     const { pending, settled } = await forMetrics();
     if (!pending.length && !settled.length) {
@@ -126,6 +131,7 @@ async function push(): Promise<void> {
     console.warn(`[visitor-gate] Grafana OTLP push failed: ${e instanceof Error ? e.message : e}`);
   } finally {
     s.busy = false;
+    if (s.again) void push();
   }
 }
 

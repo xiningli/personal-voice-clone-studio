@@ -368,3 +368,37 @@ export interface ExportJob {
   bytesTotal: number;
   logTail: string[];
 }
+
+// ---- Visitor gate (docs/visitor-gate.md) ----
+
+export type VisitorStatus = "pending" | "approved" | "denied" | "expired";
+
+export interface VisitorMeta {
+  userAgent: string;
+  language: string;
+  host: string;
+  /** X-Forwarded-For as received: set by `tailscale serve`, unverified otherwise. */
+  forwardedFor: string;
+  /** Tailscale-User-Login, set by `tailscale serve` for a tailnet user. */
+  tailscaleUser: string;
+}
+
+export interface VisitorSession {
+  id: string;
+  code: string;
+  status: VisitorStatus;
+  createdAt: string;
+  expiresAt: string;
+  settledAt?: string;
+  meta: VisitorMeta;
+  /** The settled value (0) has been pushed to Grafana, so the alert can resolve. */
+  reported?: boolean;
+}
+
+/** POST /api/visitor/session and GET /api/visitor/status. `none`: no request (status only). */
+export interface VisitorStateResponse {
+  status: VisitorStatus | "none";
+  code?: string;
+  expiresAt?: string;
+  error?: string;
+}

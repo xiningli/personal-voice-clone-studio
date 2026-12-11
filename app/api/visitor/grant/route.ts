@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyGrant } from "@/lib/visitor-gate";
-import { settle } from "@/lib/visitor-store";
+import { consumeOwnerGrant, settle } from "@/lib/visitor-store";
 import { kick } from "@/lib/visitor-metrics";
 import { escapeHtml, originOf, phonePage, setPassCookie } from "@/lib/visitor-http";
 
 export const dynamic = "force-dynamic";
+
+const PREVIEW_FETCHERS =
+  /TelegramBot|facebookexternalhit|Facebot|Slackbot|Twitterbot|Discordbot|WhatsApp|LinkedInBot|SkypeUriPreview|Googlebot|bingbot|\bbot\b|\bcrawler\b|\bspider\b/i;
 
 const html = (body: string, status = 200) =>
   new NextResponse(body, { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
@@ -16,8 +19,9 @@ const html = (body: string, status = 200) =>
  */
 export async function GET(request: NextRequest) {
   // Link-preview fetchers must not approve anyone. The message disables previews and the link
-  // is on the tailnet, which Telegram cannot reach; this is the third line of defence.
-  if (/TelegramBot|bot\b|crawler|spider|preview/i.test(request.headers.get("user-agent") ?? "")) {
+  // is on the tailnet, which Telegram cannot reach; this is the third line of defence. Named
+  // fetchers only: a loose pattern like /bot\b/ also matches real phones (CUBOT devices).
+  if (PREVIEW_FETCHERS.test(request.headers.get("user-agent") ?? "")) {
     return html(phonePage("Open this link in a browser", "Link previews do not approve visitors.", "warn"));
   }
   const grant = verifyGrant(request.nextUrl.searchParams.get("t"));
@@ -25,6 +29,9 @@ export async function GET(request: NextRequest) {
     return html(phonePage("Link not valid", "This link is invalid or has expired. Nothing was changed.", "no"), 403);
   }
   if (grant.act === "owner") {
+    if (!(await consumeOwnerGrant(grant.sid, grant.exp))) {
+      return html(phonePage("Link already used", "Owner links work once. Print a new one with scripts/visitor-owner-link.mjs.", "no"), 403);
+    }
     const response = NextResponse.redirect(new URL("/arena", originOf(request)));
     if (!setPassCookie(response, request, "owner", true)) {
       return html(phonePage("Gate not configured", "VISITOR_GATE_SECRET is missing on the server.", "no"), 503);

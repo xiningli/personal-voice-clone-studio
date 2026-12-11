@@ -5,17 +5,29 @@
 
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import type { VisitorStateResponse, VisitorStatus } from "@/lib/types";
 
-type Status = "loading" | "pending" | "approved" | "denied" | "expired" | "error";
+type Status = VisitorStatus | "loading" | "error";
 
 const POLL_MS = 2000;
 
-function safeNext(next: string | null): string {
-  return next && next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : "/arena";
+/**
+ * Where to go once approved: `next` resolved the way the browser will resolve it, and kept only
+ * if it stays on this origin. A string check is not enough: browsers drop tabs and newlines, so
+ * "/\t/evil.example" becomes "//evil.example", another site.
+ */
+function sameOriginTarget(next: string | null): string {
+  if (!next) return "/arena";
+  try {
+    const url = new URL(next, window.location.origin);
+    return url.origin === window.location.origin ? url.pathname + url.search + url.hash : "/arena";
+  } catch {
+    return "/arena";
+  }
 }
 
 function Waiting() {
-  const next = safeNext(useSearchParams().get("next"));
+  const next = useSearchParams().get("next");
   const [status, setStatus] = useState<Status>("loading");
   const [code, setCode] = useState("");
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
@@ -25,7 +37,7 @@ function Waiting() {
 
   const enter = useCallback(() => {
     active.current = false;
-    window.location.replace(next);
+    window.location.replace(sameOriginTarget(next));
   }, [next]);
 
   const request = useCallback(async () => {
@@ -33,13 +45,13 @@ function Waiting() {
     setMessage("");
     try {
       const res = await fetch("/api/visitor/session", { method: "POST", cache: "no-store" });
-      const data = (await res.json()) as { status?: Status; code?: string; expiresAt?: string; error?: string };
+      const data = (await res.json()) as VisitorStateResponse;
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       if (data.status === "approved") return enter();
       setNow(Date.now());
       setCode(data.code ?? "");
       setExpiresAt(data.expiresAt ?? null);
-      setStatus(data.status ?? "pending");
+      setStatus(data.status === "none" ? "expired" : data.status);
     } catch (e) {
       setStatus("error");
       setMessage(e instanceof Error ? e.message : "The request could not be sent.");
@@ -56,9 +68,13 @@ function Waiting() {
       setNow(Date.now());
       try {
         const res = await fetch("/api/visitor/status", { cache: "no-store" });
-        const data = (await res.json()) as { status?: Status | "none" };
+        const data = (await res.json()) as VisitorStateResponse;
         if (!active.current) return;
-        if (data.status === "approved") enter();
+        if (!res.ok) {
+          // A server that cannot issue the pass (misconfigured gate) must say so, not spin forever.
+          setMessage(data.error ?? `HTTP ${res.status}`);
+          setStatus("error");
+        } else if (data.status === "approved") enter();
         else if (data.status === "denied" || data.status === "expired") setStatus(data.status);
         else if (data.status === "none") setStatus("expired");
       } catch {
@@ -68,7 +84,9 @@ function Waiting() {
     return () => clearInterval(timer);
   }, [status, enter]);
 
-  const minutes = expiresAt ? Math.max(0, Math.round((Date.parse(expiresAt) - now) / 60000)) : null;
+  const seconds = expiresAt ? Math.max(0, Math.floor((Date.parse(expiresAt) - now) / 1000)) : null;
+  const remaining =
+    seconds === null ? null : seconds < 60 ? `${seconds} second${seconds === 1 ? "" : "s"}` : `${Math.ceil(seconds / 60)} minutes`;
 
   return (
     <div className="max-w-lg mx-auto mt-16 text-center space-y-6">
@@ -90,7 +108,7 @@ function Waiting() {
             <span className="inline-block h-2 w-2 rounded-full bg-indigo-500 animate-pulse" />
             Checking every few seconds; this page opens the arena by itself once approved.
           </p>
-          {minutes !== null && <p className="text-xs text-indigo-500">The code is valid for about {minutes} more minute{minutes === 1 ? "" : "s"}.</p>}
+          {remaining !== null && <p className="text-xs text-indigo-500">The code is valid for {seconds! < 60 ? "" : "up to "}{remaining} more.</p>}
         </div>
       )}
 
