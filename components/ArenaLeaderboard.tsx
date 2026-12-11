@@ -90,7 +90,7 @@ export default function ArenaLeaderboard({ refreshKey }: { refreshKey: number })
         </div>
       </div>
 
-      <ArenaMethods bootstrap={data?.bootstrap ?? 1000} />
+      {data && <ArenaMethods bootstrap={data.bootstrap ?? 1000} pooled={data.model === "all"} />}
 
       {error && <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">{error}</div>}
 
