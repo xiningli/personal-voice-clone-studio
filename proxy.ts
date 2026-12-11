@@ -5,7 +5,7 @@
 // VISITOR_GATE_PUBLIC_URL, nobody passes (fail closed).
 
 import { NextResponse, type NextRequest } from "next/server";
-import { PASS_COOKIE, gateEnabled, gateReady, gated, verifyPass } from "@/lib/visitor-gate";
+import { PASS_COOKIE, gateEnabled, gateReady, gated, publicBaseUrl, verifyPass } from "@/lib/visitor-gate";
 import { originOf } from "@/lib/visitor-http";
 
 export function proxy(request: NextRequest) {
@@ -19,7 +19,9 @@ export function proxy(request: NextRequest) {
   }
   // request.url carries the bind address (127.0.0.1:3011 behind a tunnel), not the host the
   // browser used, and Next refuses a relative Location here: build it from the request's Host.
-  const url = new URL("/verify", originOf(request));
+  // The configured public URL when there is one; the Host (and X-Forwarded-Host) a client sends
+  // could otherwise name any site.
+  const url = new URL("/verify", publicBaseUrl() ?? originOf(request));
   url.searchParams.set("next", pathname + search);
   return NextResponse.redirect(url);
 }
