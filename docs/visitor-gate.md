@@ -112,6 +112,35 @@ nothing else can reach the dev server, so bind it to loopback
 tailscale serve --bg --https=443 https+insecure://localhost:3010
 ```
 
+### 4b. Or: a public demo behind a Cloudflare Tunnel
+
+For showing the studio to someone outside the tailnet (an interview, say), run a production build
+on loopback and publish it through a Cloudflare Tunnel:
+
+```bash
+npm run build
+npm run start:demo          # next start on 127.0.0.1:3011; only the tunnel can reach it
+```
+
+Put the gate settings in `.env.production.local` instead of `.env.local`: Next reads that file only
+in production, so the local dev server stays ungated. There, set `VISITOR_GATE_SCOPE=all`,
+`VISITOR_GATE_PUBLIC_URL=https://studio.<your-domain>` and `VISITOR_GATE_TRUST_PROXY_HEADERS=on`.
+Trusting the headers is right here because only the tunnel can reach the loopback port and
+Cloudflare's edge sets `CF-Connecting-IP`/`CF-IPCountry` itself, overwriting anything the visitor
+sends. The message then shows the visitor's IP and country, and a `Tailscale-User-Login` header
+on such a request is dropped. A shorter `VISITOR_PASS_HOURS` (e.g. 2) suits a one-off demo.
+Pass `--env-file=.env.production.local` to the scripts in steps 5 and 6.
+
+Tunnel ingress, before the catch-all rule:
+
+```yaml
+  - hostname: studio.<your-domain>
+    service: http://127.0.0.1:3011
+```
+
+then `cloudflared tunnel route dns <tunnel> studio.<your-domain>` and restart the tunnel. Until the
+secret and public URL are set, the gate fails closed: every visitor gets "not configured".
+
 ### 5. Apply the alerting configuration
 
 ```bash

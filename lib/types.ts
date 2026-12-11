@@ -377,7 +377,7 @@ export interface VisitorMeta {
   userAgent: string;
   language: string;
   host: string;
-  /** X-Forwarded-For as received: set by `tailscale serve`, unverified otherwise. */
+  /** Behind Cloudflare: CF-Connecting-IP (country). Otherwise X-Forwarded-For as received, set by `tailscale serve`, unverified otherwise. */
   forwardedFor: string;
   /** Tailscale-User-Login, set by `tailscale serve` for a tailnet user. */
   tailscaleUser: string;

@@ -16,9 +16,10 @@ export function proxy(request: NextRequest) {
   if (!page) {
     return NextResponse.json({ error: "This visitor is not verified yet.", verify: "/verify" }, { status: 401 });
   }
-  const url = new URL("/verify", request.url);
-  url.searchParams.set("next", pathname + search);
-  return NextResponse.redirect(url);
+  // A relative Location: request.url carries the bind address (127.0.0.1:3011 behind a tunnel),
+  // not the host the browser used, so an absolute URL built from it would point nowhere.
+  const target = `/verify?${new URLSearchParams({ next: pathname + search })}`;
+  return new NextResponse(null, { status: 307, headers: { Location: target } });
 }
 
 export const config = {
