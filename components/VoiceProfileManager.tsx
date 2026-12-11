@@ -456,7 +456,7 @@ function ProfileCard({
             <h3 className="font-semibold text-gray-900">{profile.name}</h3>
             <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-xs">{emotionLabel(profile.emotion)}</span>
             <span className="px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 text-xs">{profile.language}</span>
-            {ready ? (
+            {profile.acceptedTakes > 0 ? (
               <button
                 type="button"
                 onClick={() => openTakes("accept")}
@@ -576,7 +576,7 @@ function ProfileCard({
 
       {showTakes && (
         <div className="border border-gray-200 rounded-lg divide-y divide-gray-100">
-          <div className="px-4 py-2 flex items-center gap-1 text-xs" role="tablist" aria-label="Filter takes">
+          <div className="px-4 py-2 flex items-center gap-1 text-xs" role="group" aria-label="Filter takes">
             {(
               [
                 ["all", `All (${takes?.length ?? profile.acceptedTakes + profile.rejectedTakes})`],
@@ -587,8 +587,7 @@ function ProfileCard({
               <button
                 key={id}
                 type="button"
-                role="tab"
-                aria-selected={takeFilter === id}
+                aria-pressed={takeFilter === id}
                 onClick={() => setTakeFilter(id)}
                 className={`px-2.5 py-1 rounded-md ${takeFilter === id ? "bg-gray-900 text-white" : "text-gray-600 hover:bg-gray-100"}`}
               >
