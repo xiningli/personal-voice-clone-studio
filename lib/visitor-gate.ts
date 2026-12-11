@@ -6,6 +6,7 @@
 //   or the owner's own pass link (`owner`). Opaque, single query parameter, expires.
 // - a *pass*: the cookie an approved visitor carries; proxy.ts checks it on every arena request.
 
+import { CODE_CHARS } from "./visitor-code";
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from "crypto";
 
 export const VISITOR_COOKIE = "arena_visitor";
@@ -44,8 +45,9 @@ export function gated(rawPathname: string): boolean {
   } catch {
     return true;
   }
-  // The gate's own page and API, and Next's internals (assets, dev HMR), are never gated.
-  if (/^\/(verify|api\/visitor|_next)(\/|$)/.test(pathname) || pathname.startsWith("/__nextjs")) return false;
+  // The gate's own pages and API, and Next's internals (assets, dev HMR), are never gated.
+  // /approve checks the owner's pass itself, so a lapsed owner sees how to get a new one.
+  if (/^\/(verify|approve|api\/visitor|_next)(\/|$)/.test(pathname) || pathname.startsWith("/__nextjs")) return false;
   return gateScope() === "all" || ARENA_PATHS.some((re) => re.test(pathname));
 }
 
@@ -160,7 +162,8 @@ export function newSessionId(): string {
 }
 
 // No 0/O, 1/I/L: the code is read aloud or typed from a phone.
-const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const CODE_ALPHABET = CODE_CHARS;
+export { CODE_CHARS };
 
 export function newCode(): string {
   let code = "";

@@ -8,16 +8,22 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { VisitorApproveResponse } from "@/lib/types";
+import { CODE_CHARS } from "@/lib/visitor-code";
 
 type Outcome =
   | { kind: "approved" | "denied"; code: string; visitor?: VisitorApproveResponse["visitor"] }
   | { kind: "not-found"; code: string }
   | { kind: "error"; message: string };
 
-/** "a94u5c" → "A94-U5C" as it is typed, so the field reads like the visitor's screen. */
-function formatTyped(input: string): string {
-  const raw = input.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
-  return raw.length > 3 ? `${raw.slice(0, 3)}-${raw.slice(3)}` : raw;
+/**
+ * "a94u5c" → "A94-U5C" as it is typed, so the field reads like the visitor's screen. Characters
+ * a code never uses (0, O, 1, I, L) are dropped and reported, so a misheard one is caught here.
+ */
+function formatTyped(input: string): { code: string; rejected: string } {
+  const upper = input.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const rejected = [...new Set([...upper].filter((c) => !CODE_CHARS.includes(c)))].join(", ");
+  const raw = [...upper].filter((c) => CODE_CHARS.includes(c)).join("").slice(0, 6);
+  return { code: raw.length > 3 ? `${raw.slice(0, 3)}-${raw.slice(3)}` : raw, rejected };
 }
 
 /** A short "Chrome on macOS"-style label; the full string stays in the record. */
@@ -29,6 +35,8 @@ function browserLabel(ua: string): string {
 
 export default function ApprovePage() {
   const [owner, setOwner] = useState<boolean | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [rejected, setRejected] = useState("");
   const [pending, setPending] = useState(0);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -38,11 +46,17 @@ export default function ApprovePage() {
   const refresh = useCallback(async () => {
     try {
       const res = await fetch("/api/visitor/approve", { cache: "no-store" });
-      const data = (await res.json()) as VisitorApproveResponse;
+      const data = (await res.json().catch(() => null)) as VisitorApproveResponse | null;
+      if (!data) {
+        setProblem(`The studio answered HTTP ${res.status}.`);
+        return;
+      }
+      // A misconfigured gate is a server problem, not a missing owner pass.
+      setProblem(res.status === 503 ? (data.error ?? "The visitor gate is not configured.") : null);
       setOwner(data.owner);
       if (data.owner) setPending(data.pending ?? 0);
     } catch {
-      // Keep the last state; the next tick retries.
+      setProblem("The studio cannot be reached; retrying.");
     }
   }, []);
 
@@ -80,6 +94,7 @@ export default function ApprovePage() {
     }
   }
 
+  if (problem && !owner) return <p className="mt-16 text-center text-sm text-amber-700">{problem}</p>;
   if (owner === null) return <p className="mt-16 text-center text-sm text-gray-500">Checking…</p>;
 
   if (!owner) {
@@ -116,7 +131,9 @@ export default function ApprovePage() {
           ref={input}
           value={code}
           onChange={(e) => {
-            setCode(formatTyped(e.target.value));
+            const typed = formatTyped(e.target.value);
+            setCode(typed.code);
+            setRejected(typed.rejected);
             setOutcome(null);
           }}
           inputMode="text"
@@ -129,6 +146,11 @@ export default function ApprovePage() {
           aria-label="Visitor code"
           className="w-full rounded-2xl border border-indigo-200 bg-indigo-50 px-4 py-5 text-center font-mono text-4xl font-bold tracking-[0.2em] text-indigo-900 placeholder:text-indigo-200 focus:outline-none focus:ring-2 focus:ring-indigo-400"
         />
+        {rejected && (
+          <p className="text-center text-xs text-amber-700" role="alert">
+            Codes never use 0, O, 1, I or L ({rejected} skipped). Ask them to spell it again.
+          </p>
+        )}
         <button
           type="submit"
           disabled={!complete || busy}

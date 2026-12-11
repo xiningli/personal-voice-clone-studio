@@ -108,8 +108,8 @@ function Waiting() {
       <div>
         <h1 className="text-2xl font-semibold text-gray-900">Waiting for approval</h1>
         <p className="mt-2 text-sm text-gray-600">
-          This studio is open by invitation. Read this code to the owner; they type it on their phone to
-          let you in.
+          This studio is open by invitation. If you are talking to the owner, read them this code: they
+          type it on their phone to let you in. Otherwise keep this page open while they approve it.
         </p>
       </div>
 
