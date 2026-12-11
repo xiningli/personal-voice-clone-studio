@@ -1,7 +1,7 @@
 "use client";
 
 // Visitor gate waiting screen (docs/visitor-gate.md): shows the visitor's code while the owner
-// approves it from Telegram, polls every two seconds, and moves on to the arena once approved.
+// approves it (typed on their phone, or from Telegram), polls every two seconds, and moves on to the arena once approved.
 
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
@@ -108,8 +108,8 @@ function Waiting() {
       <div>
         <h1 className="text-2xl font-semibold text-gray-900">Waiting for approval</h1>
         <p className="mt-2 text-sm text-gray-600">
-          This studio is open by invitation. The owner has been sent this code and approves visitors from
-          their phone.
+          This studio is open by invitation. If you are talking to the owner, read them this code: they
+          type it on their phone to let you in. Otherwise keep this page open while they approve it.
         </p>
       </div>
 

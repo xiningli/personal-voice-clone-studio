@@ -65,6 +65,7 @@ Next.js routes:
 | * | `/api/train/{sft,dpo,jobs,jobs/[id],jobs/[id]/cancel}`, `/api/models`, `/api/models/select` | §3 training jobs and checkpoint switching |
 | GET/POST | `/api/export`, `/api/export/jobs/[id]` | §5 export bundles and jobs |
 | POST / GET / GET | `/api/visitor/{session,status,grant?t=}` | visitor gate (off unless `VISITOR_GATE=on`): request a code, poll for approval (sets the pass cookie), signed approve/deny/owner link — `docs/visitor-gate.md` |
+| GET/POST | `/api/visitor/approve` | owner pass only: waiting count / `{code, action?: "deny"}` approves the visitor who read out that code (page `/approve`) |
 
 Backend feature modules (mounted by server.py): `backend/qc.py` (`POST /v1/qc`), `backend/metrics.py`
 (`POST /v1/metrics`), `backend/train.py` (`/v1/train/*`, `/v1/models`, `/v1/models/select`).
