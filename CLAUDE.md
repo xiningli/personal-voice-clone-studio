@@ -97,6 +97,7 @@ POST `/api/arena/votes`. Same seed across variants isolates the effect of the in
 - `data/arena-rounds.json`, `data/arena-votes.jsonl` — preference data
 - `public/audio/uploads/` (sources + prepared prompts), `generated/`, `arena/`
 - `data/visitor-sessions.json` — visitor-gate requests (visitor metadata; kept 7 days after settling)
+- `ONCALL_WEBHOOK_URL` (env, optional) — Grafana OnCall webhook that pages the owner for each visitor request; `scripts/oncall-visitor-gate.mjs` creates it
 
 Reference audio and everything synthesized from it are personal. Never commit, upload or
 log them.

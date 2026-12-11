@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { OWNER_SID, PASS_COOKIE, gateReady, normalizeCode, verifyPass } from "@/lib/visitor-gate";
-import { pendingCount, settleByCode } from "@/lib/visitor-store";
-import { kick, proxied, visitorText } from "@/lib/visitor-metrics";
+import { pendingByCode, pendingCount, settleByCode, type VisitorSession } from "@/lib/visitor-store";
+import { kick } from "@/lib/visitor-metrics";
+import { proxied, visitorText } from "@/lib/visitor-labels";
 import type { VisitorApproveResponse } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -28,10 +29,29 @@ function trustedPost(request: NextRequest): boolean {
   return type === "application/json" && (site === null || site === "same-origin" || site === "none");
 }
 
+/** Labelled as in the Telegram message and the OnCall page: what the visitor could have set says "unverified". */
+function describe(s: VisitorSession): NonNullable<VisitorApproveResponse["visitor"]> {
+  const m = s.meta;
+  return {
+    from: proxied(m.forwardedFor, 120) || proxied(m.tailscaleUser, 120),
+    userAgent: m.userAgent.slice(0, 160),
+    language: visitorText(m.language, 40),
+    requestedAt: s.createdAt,
+  };
+}
+
 export async function GET(request: NextRequest) {
   if (!gateReady()) return NextResponse.json<VisitorApproveResponse>({ owner: false, error: NOT_CONFIGURED }, { status: 503 });
   if (!isOwner(request)) return NextResponse.json<VisitorApproveResponse>({ owner: false }, { status: 403 });
-  return NextResponse.json<VisitorApproveResponse>({ owner: true, pending: await pendingCount() });
+  // ?code= comes from the OnCall page's link: show who is waiting with it before the tap.
+  const asked = request.nextUrl.searchParams.get("code");
+  const code = asked ? normalizeCode(asked) : null;
+  const waiting = code ? await pendingByCode(code) : null;
+  return NextResponse.json<VisitorApproveResponse>({
+    owner: true,
+    pending: await pendingCount(),
+    ...(code ? { code, ...(waiting ? { visitor: describe(waiting) } : { result: "not-found" as const }) } : {}),
+  });
 }
 
 export async function POST(request: NextRequest) {
@@ -59,17 +79,11 @@ export async function POST(request: NextRequest) {
     );
   }
   kick(true);
-  const m = session.meta;
   return NextResponse.json<VisitorApproveResponse>({
     owner: true,
     result: action,
     code,
     pending: await pendingCount(),
-    // Labelled as in the Telegram message: what the visitor could have set says "unverified".
-    visitor: {
-      from: proxied(m.forwardedFor, 120) || proxied(m.tailscaleUser, 120),
-      userAgent: m.userAgent.slice(0, 160),
-      language: visitorText(m.language, 40),
-    },
+    visitor: describe(session),
   });
 }

@@ -393,6 +393,8 @@ export interface VisitorSession {
   meta: VisitorMeta;
   /** The settled value (0) has been pushed to Grafana, so the alert can resolve. */
   reported?: boolean;
+  /** Grafana OnCall page (lib/visitor-oncall.ts): sent while pending, then resolved once settled. */
+  paged?: "firing" | "resolved";
 }
 
 /**
@@ -415,7 +417,7 @@ export interface VisitorApproveResponse {
   /** POST: what happened to the typed code. */
   result?: "approved" | "denied" | "not-found";
   code?: string;
-  /** POST, on a match: who was let in, for a last look (country, browser). */
-  visitor?: { from: string; userAgent: string; language: string };
+  /** POST, on a match: who was let in, for a last look (country, browser). GET ?code=: who is waiting with it. */
+  visitor?: { from: string; userAgent: string; language: string; requestedAt?: string };
   error?: string;
 }

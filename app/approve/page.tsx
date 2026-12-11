@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { VisitorApproveResponse } from "@/lib/types";
-import { CODE_CHARS } from "@/lib/visitor-code";
+import { CODE_CHARS, browserLabel } from "@/lib/visitor-code";
 
 type Outcome =
   | { kind: "approved" | "denied"; code: string; visitor?: VisitorApproveResponse["visitor"] }
@@ -26,12 +26,6 @@ function formatTyped(input: string): { code: string; rejected: string } {
   return { code: raw.length > 3 ? `${raw.slice(0, 3)}-${raw.slice(3)}` : raw, rejected };
 }
 
-/** A short "Chrome on macOS"-style label; the full string stays in the record. */
-function browserLabel(ua: string): string {
-  const browser = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "a browser";
-  const os = /iPhone|iPad/.test(ua) ? "iOS" : /Android/.test(ua) ? "Android" : /Mac OS X/.test(ua) ? "macOS" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "";
-  return os ? `${browser} on ${os}` : browser;
-}
 
 export default function ApprovePage() {
   const [owner, setOwner] = useState<boolean | null>(null);
@@ -42,10 +36,17 @@ export default function ApprovePage() {
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  // Opened from the OnCall page's link (/approve?code=A94-U5C): the code is filled in and the
+  // visitor waiting with it is shown, so letting them in is one look and one tap.
+  const [waiting, setWaiting] = useState<VisitorApproveResponse["visitor"] | "gone" | "invalid" | null>(null);
+  // The code whose waiting visitor is shown; every refresh re-checks it, so the card disappears
+  // once that visitor is let in some other way (Telegram) or their code expires.
+  const lookup = useRef<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
-      const res = await fetch("/api/visitor/approve", { cache: "no-store" });
+      const asked = lookup.current;
+      const res = await fetch(`/api/visitor/approve${asked ? `?code=${encodeURIComponent(asked)}` : ""}`, { cache: "no-store" });
       const data = (await res.json().catch(() => null)) as VisitorApproveResponse | null;
       if (!data) {
         setProblem(`The studio answered HTTP ${res.status}.`);
@@ -55,6 +56,11 @@ export default function ApprovePage() {
       setProblem(res.status === 503 ? (data.error ?? "The visitor gate is not configured.") : null);
       setOwner(data.owner);
       if (data.owner) setPending(data.pending ?? 0);
+      if (data.owner && asked && lookup.current === asked) {
+        if (data.visitor) setWaiting(data.visitor);
+        else if (data.result === "not-found") setWaiting("gone");
+        else setWaiting("invalid");
+      }
     } catch {
       setProblem("The studio cannot be reached; retrying.");
     }
@@ -64,6 +70,16 @@ export default function ApprovePage() {
     void refresh();
     const timer = setInterval(() => void refresh(), 3000);
     return () => clearInterval(timer);
+  }, [refresh]);
+
+  useEffect(() => {
+    const asked = new URLSearchParams(window.location.search).get("code");
+    if (!asked) return;
+    const typed = formatTyped(asked);
+    setCode(typed.code);
+    setRejected(typed.rejected);
+    lookup.current = asked;
+    void refresh();
   }, [refresh]);
 
   async function submit(action: "approve" | "deny") {
@@ -80,6 +96,8 @@ export default function ApprovePage() {
       if (data.result === "approved" || data.result === "denied") {
         setOutcome({ kind: data.result, code: data.code ?? code, visitor: data.visitor });
         setCode("");
+        lookup.current = null;
+        setWaiting(null);
       } else if (data.result === "not-found") {
         setOutcome({ kind: "not-found", code: data.code ?? code });
       } else {
@@ -131,6 +149,8 @@ export default function ApprovePage() {
           ref={input}
           value={code}
           onChange={(e) => {
+            lookup.current = null;
+            setWaiting(null);
             const typed = formatTyped(e.target.value);
             setCode(typed.code);
             setRejected(typed.rejected);
@@ -146,6 +166,27 @@ export default function ApprovePage() {
           aria-label="Visitor code"
           className="w-full rounded-2xl border border-indigo-200 bg-indigo-50 px-4 py-5 text-center font-mono text-4xl font-bold tracking-[0.2em] text-indigo-900 placeholder:text-indigo-200 focus:outline-none focus:ring-2 focus:ring-indigo-400"
         />
+        {waiting === "invalid" && (
+          <p className="text-center text-xs text-amber-700">
+            The code in this link is not a valid code. Ask the visitor to read theirs out.
+          </p>
+        )}
+        {waiting === "gone" && (
+          <p className="text-center text-xs text-amber-700">
+            No one is waiting with this code any more (approved, declined or expired).
+          </p>
+        )}
+        {waiting && typeof waiting === "object" && (
+          <div className="rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-700">
+            <p className="text-xs uppercase tracking-wider text-gray-400">Waiting with this code</p>
+            <p className="mt-1 font-medium">{waiting.from || "address unknown"}</p>
+            <p className="text-xs text-gray-500">
+              {browserLabel(waiting.userAgent)}
+              {waiting.language ? ` · ${waiting.language}` : ""}
+              {waiting.requestedAt ? ` · since ${new Date(waiting.requestedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}
+            </p>
+          </div>
+        )}
         {rejected && (
           <p className="text-center text-xs text-amber-700" role="alert">
             Codes never use 0, O, 1, I or L ({rejected} skipped). Ask them to spell it again.

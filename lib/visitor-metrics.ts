@@ -11,6 +11,8 @@
 
 import { REQUEST_TTL_S, publicBaseUrl, signGrant } from "./visitor-gate";
 import { forMetrics, markReported, type VisitorSession } from "./visitor-store";
+import { proxied, visitorText } from "./visitor-labels";
+import { oncallUrl, syncOncall } from "./visitor-oncall";
 
 const PUSH_MS = 30_000;
 const SERVICE = "voice-studio";
@@ -37,24 +39,6 @@ export function grantUrl(session: VisitorSession, act: "approve" | "deny"): stri
   return token && base ? `${base}/api/visitor/grant?t=${token}` : "";
 }
 
-/**
- * Headers a visitor can set themselves. Defanged so none turns into a tappable link in the
- * plain-text Telegram message, where it would sit beside the real Approve link.
- */
-export function visitorText(value: string, max: number): string {
-  return value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/:\/\//g, ":∕∕").replace(/\./g, "․").slice(0, max);
-}
-
-/**
- * Tailscale-User-Login and X-Forwarded-For only mean something when every request arrives
- * through `tailscale serve`, which sets them. Reached directly, a visitor can send any value,
- * so they are shown as unverified unless VISITOR_GATE_TRUST_PROXY_HEADERS=on says otherwise.
- */
-export function proxied(value: string, max: number): string {
-  if (!value) return "";
-  const trusted = (process.env.VISITOR_GATE_TRUST_PROXY_HEADERS ?? "").trim().toLowerCase() === "on";
-  return trusted ? value.slice(0, max) : `unverified: ${visitorText(value, max)}`;
-}
 
 /** Label values exactly as Grafana will see them. Stable per request, so 1 and 0 land on one series. */
 export function labels(session: VisitorSession): Record<string, string> {
@@ -110,31 +94,28 @@ function state() {
   return shared.__visitorMetrics;
 }
 
-async function push(): Promise<void> {
-  const s = state();
-  if (s.busy) {
-    // The push in flight read its snapshot before this change: send another right after it.
-    s.again = true;
-    return;
+/** OnCall paging, with its own failures reported as its own. True while anything is owed. */
+async function oncallStep(): Promise<boolean> {
+  try {
+    return await syncOncall();
+  } catch (e) {
+    console.warn(`[visitor-gate] OnCall paging failed: ${e instanceof Error ? e.message : e}`);
+    return true;
   }
-  s.busy = true;
-  s.again = false;
+}
+
+/** The OTLP gauge push. True while there is something to report (the loop must keep running). */
+async function otlpStep(): Promise<boolean> {
+  const s = state();
   try {
     const { pending, settled } = await forMetrics();
-    if (!pending.length && !settled.length) {
-      if (s.timer) clearInterval(s.timer);
-      s.timer = null;
-      return;
-    }
-    // Something to report: the loop must be running, even if a push that saw an empty store
-    // stopped it a moment ago.
-    arm();
+    if (!pending.length && !settled.length) return false;
     const to = target();
     if (!to) {
-      if (!s.warned) console.warn("[visitor-gate] GRAFANA_OTLP_* not set: pending requests are not sent to Grafana");
+      if (!s.warned && !oncallUrl()) console.warn("[visitor-gate] neither GRAFANA_OTLP_* nor ONCALL_WEBHOOK_URL is set: nobody is told about waiting visitors");
       s.warned = true;
       await markReported(settled.map((x) => x.id));
-      return;
+      return pending.length > 0;
     }
     const body = otlpBody([...pending.map((session) => ({ session, value: 1 as const })), ...settled.map((session) => ({ session, value: 0 as const }))]);
     const res = await fetch(to.url, {
@@ -145,12 +126,37 @@ async function push(): Promise<void> {
     });
     if (!res.ok) {
       console.warn(`[visitor-gate] Grafana OTLP push failed: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
-      return;
+      return true;
     }
     await markReported(settled.map((x) => x.id));
+    return true;
   } catch (e) {
     // A Grafana outage never blocks a visitor or the owner: the next tick tries again.
     console.warn(`[visitor-gate] Grafana OTLP push failed: ${e instanceof Error ? e.message : e}`);
+    return true;
+  }
+}
+
+async function push(): Promise<void> {
+  const s = state();
+  if (s.busy) {
+    // The push in flight read its snapshot before this change: send another right after it.
+    s.again = true;
+    return;
+  }
+  s.busy = true;
+  s.again = false;
+  try {
+    // OnCall and OTLP side by side: a slow or failing one never holds the other back.
+    const [oncallOwed, otlpOwed] = await Promise.all([oncallStep(), otlpStep()]);
+    if (oncallOwed || otlpOwed) {
+      // Something to report: the loop must be running, even if a push that saw an empty store
+      // stopped it a moment ago.
+      arm();
+    } else {
+      if (s.timer) clearInterval(s.timer);
+      s.timer = null;
+    }
   } finally {
     s.busy = false;
     if (s.again) void push();
