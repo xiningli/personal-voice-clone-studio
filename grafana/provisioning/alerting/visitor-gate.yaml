@@ -1,0 +1,115 @@
+# Visitor gate for the voice arena (docs/visitor-gate.md): one alert rule, one Go message
+# template and one Telegram contact point.
+#
+# Two ways to apply it:
+# - Grafana Cloud (this deployment): `node --env-file=.env.local scripts/grafana-visitor-gate.mjs`
+#   reads this file and applies it through the alerting provisioning HTTP API. It also inserts the
+#   notification route from ../../notification-route.yaml into the existing policy tree without
+#   replacing the tree.
+# - Self-hosted Grafana: copy this file into provisioning/alerting/. Grafana substitutes the
+#   ${...} values from its own environment.
+#
+# Secrets stay in the environment (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID). Never write them here.
+apiVersion: 1
+
+templates:
+  - orgId: 1
+    name: arena_visitor
+    # Plain text (parse_mode None below). With HTML, a "<" in a browser's user agent could
+    # break the message, and Telegram turns the bare URLs into tappable links anyway.
+    template: |
+      {{ define "arena_visitor.message" -}}
+      {{ range .Alerts.Firing -}}
+      {{ if .Labels.code -}}
+      🔐 Voice arena: a visitor is waiting
+
+      Code: {{ .Labels.code }}
+      Asked: {{ .Labels.requested_at }}
+      Host: {{ .Labels.host }}
+      {{- if .Labels.tailscale_user }}
+      Tailscale user: {{ .Labels.tailscale_user }}{{ end }}
+      {{- if .Labels.forwarded_for }}
+      Forwarded for: {{ .Labels.forwarded_for }}{{ end }}
+      Browser: {{ .Labels.user_agent }}
+      Language: {{ .Labels.language }}
+
+      ✅ Approve: {{ .Labels.approve_url }}
+
+      ⛔ Deny: {{ .Labels.deny_url }}
+
+      The links expire with the request (15 minutes) and work once per request.
+      {{- else -}}
+      ⚠️ Visitor gate rule could not evaluate: {{ .Annotations.Error }}
+      {{- end }}
+
+      {{ end -}}
+      {{ end }}
+
+contactPoints:
+  - orgId: 1
+    name: Telegram – arena visitor gate
+    receivers:
+      - uid: arena-visitor-telegram
+        type: telegram
+        settings:
+          bottoken: ${TELEGRAM_BOT_TOKEN}
+          chatid: "${TELEGRAM_CHAT_ID}"
+          message: '{{ template "arena_visitor.message" . }}'
+          parse_mode: None
+          # No link preview: Telegram's preview fetcher must never open an approval link.
+          disable_web_page_preview: true
+          protect_content: true
+        # The phone hears about a waiting visitor, not about one who has been settled.
+        disableResolveMessage: true
+
+groups:
+  - orgId: 1
+    name: visitor-gate
+    folder: Visitor gate
+    # Evaluate every 30 s: the visitor waits about 30-60 s for the message. Grafana Cloud may
+    # enforce a higher minimum.
+    interval: 30s
+    rules:
+      - uid: arena-visitor-pending
+        title: Arena visitor waiting for approval
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: ${GRAFANA_PROM_UID}
+            model:
+              refId: A
+              # One series per waiting visitor. lib/visitor-metrics.ts pushes 1 while the request
+              # is open and one final 0 once it is approved, denied or expired.
+              expr: >-
+                max by (code, requested_at, host, forwarded_for, tailscale_user, user_agent,
+                language, approve_url, deny_url) (arena_visitor_pending{job="voice-studio"})
+              instant: true
+              range: false
+              legendFormat: "{{code}}"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: { mode: dropNN }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        # Nobody waiting means no series at all: that is the normal state, not an outage.
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          gate: arena-visitor
+        annotations:
+          summary: "Visitor {{ $labels.code }} is waiting to enter the voice arena"
+          description: "Approve or deny with the signed links in the Telegram message."
+        isPaused: false

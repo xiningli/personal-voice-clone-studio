@@ -1,0 +1,149 @@
+# Visitor gate: approve arena visitors from Telegram
+
+A visitor who opens the arena on this machine (over Tailscale) waits on `/verify` with a short
+code. The owner gets a Telegram message with the code, the visitor's metadata, and two signed
+one-tap links, **Approve** and **Deny**. Approving moves the visitor's page into the arena within
+about two seconds.
+
+Off by default. With `VISITOR_GATE` unset the studio behaves exactly as before. The gate never
+reads or writes the arena's rounds, votes or rankings: its requests live in their own git-ignored
+file, `data/visitor-sessions.json`.
+
+## How it works
+
+```
+visitor ──/arena──▶ proxy.ts ── no pass ──▶ /verify (shows code, polls /api/visitor/status every 2 s)
+                                              │ POST /api/visitor/session
+                                              ▼
+                          data/visitor-sessions.json   (pending, 15-minute TTL)
+                                              │ lib/visitor-metrics.ts, OTLP/HTTP every 30 s
+                                              ▼
+              Grafana Cloud Prometheus: arena_visitor_pending{code, approve_url, …} = 1
+                                              │ alert rule "Arena visitor waiting for approval" (30 s)
+                                              ▼
+              notification route gate=arena-visitor ─▶ Telegram contact point ─▶ owner's phone
+                                              │ tap Approve (over Tailscale)
+                                              ▼
+              GET /api/visitor/grant?t=<signed>  → request approved, gauge pushed as 0 (alert resolves)
+                                              │ next poll
+                                              ▼
+              /api/visitor/status sets the signed pass cookie → page goes to /arena
+```
+
+**Latency.** The visitor waits about 30–60 s for the message: one push interval plus one rule
+evaluation. Grafana Alerting evaluates on a schedule. After the tap, the arena opens within two
+seconds.
+
+## Security
+
+| Concern | What stops it |
+|---|---|
+| Forged or altered approval link | HMAC-SHA256 over a domain-separated payload (`grant.<body>`) with `VISITOR_GATE_SECRET` (≥ 32 chars), compared in constant time; each action (`approve`, `deny`, `owner`) is signed separately |
+| Old link reused | The token expires with its request (15 min). A settled request cannot be re-settled: a second tap only reports what happened |
+| Forged pass cookie | Same HMAC (`pass.<sid>.<exp>`), httpOnly, SameSite=Lax, Secure over HTTPS, 12 h (`VISITOR_PASS_HOURS`) |
+| Visitor sends `Host: evil.example` so the owner taps a real token into an attacker's site | Links are built only from the configured `VISITOR_GATE_PUBLIC_URL`, never from the request |
+| Telegram's link preview opens the approval link | Previews are disabled on the contact point, the link is on the tailnet (Telegram cannot reach it), and bot user agents are refused |
+| A visitor floods the owner's phone | At most 10 requests wait at once (`429` after that); a denied visitor gets the refusal again for 15 minutes instead of a new code |
+| Misconfiguration | Gate on but no secret or public URL: nobody passes (fail closed), and `/verify` says the gate is not configured |
+
+**Grafana sees the links.** The signed approve/deny URLs travel as metric labels, so anyone who
+can query the stack's Prometheus can approve a waiting visitor for up to 15 minutes, provided they
+can also reach the tailnet. That is acceptable for a one-owner stack. Do not reuse this design
+where Grafana is shared.
+
+**Scope.** `VISITOR_GATE_SCOPE=arena` (the default) gates the arena page, `/api/arena/*` and
+`/audio/arena/*`. Every other page and API stays as open as it is today. With the dev server
+bound to `0.0.0.0`, that includes voice profiles and `/api/tts/generate`, which synthesizes in the
+owner's voice. Set `VISITOR_GATE_SCOPE=all` to put the whole studio behind the gate.
+
+## Setup
+
+### 1. Telegram bot
+
+1. In Telegram, ask **@BotFather** for `/newbot` and keep the bot token.
+2. Send the bot any message, then open
+   `https://api.telegram.org/bot<token>/getUpdates` and read `message.chat.id`. That is the chat id.
+
+### 2. Grafana Cloud
+
+- **Metrics write token** (for the studio): Grafana Cloud portal → your stack → *OpenTelemetry*
+  → *Configure*. Note the OTLP endpoint (`https://otlp-gateway-prod-<region>.grafana.net/otlp`),
+  the instance ID, and a token with the `metrics:write` scope.
+- **Service account token** (for the provisioning script): Administration → Users and access →
+  Service accounts → add one with the *Editor* role, then add a token.
+
+### 3. `.env.local` (git-ignored)
+
+```bash
+VISITOR_GATE=on
+VISITOR_GATE_SCOPE=arena                      # or: all
+VISITOR_GATE_SECRET=<openssl rand -base64 48>
+VISITOR_GATE_PUBLIC_URL=https://<machine>.<tailnet>.ts.net   # what the phone opens
+# VISITOR_PASS_HOURS=12   VISITOR_OWNER_PASS_DAYS=30
+
+GRAFANA_OTLP_ENDPOINT=https://otlp-gateway-prod-<region>.grafana.net/otlp
+GRAFANA_OTLP_INSTANCE_ID=<instance id>
+GRAFANA_OTLP_TOKEN=<metrics:write token>
+
+# only for scripts/grafana-visitor-gate.mjs
+GRAFANA_URL=https://<stack>.grafana.net
+GRAFANA_SA_TOKEN=<service account token>
+TELEGRAM_BOT_TOKEN=<from BotFather>
+TELEGRAM_CHAT_ID=<from getUpdates>
+```
+
+Restart `npm run dev` after editing it.
+
+### 4. Reaching the studio from the phone
+
+`VISITOR_GATE_PUBLIC_URL` must open on the phone. The simplest setup is `tailscale serve`, which
+gives the machine a real certificate on its tailnet name (the dev server's own certificate is
+self-signed, and a phone warns about it). It also adds the `Tailscale-User-Login` and
+`X-Forwarded-For` headers that appear in the message:
+
+```bash
+tailscale serve --bg --https=443 https+insecure://localhost:3010
+```
+
+### 5. Apply the alerting configuration
+
+```bash
+node --env-file=.env.local scripts/grafana-visitor-gate.mjs --dry-run   # shows every request, changes nothing
+node --env-file=.env.local scripts/grafana-visitor-gate.mjs
+```
+
+This creates or updates the message template `arena_visitor`, the contact point
+*Telegram – arena visitor gate*, the folder *Visitor gate* with the rule group `visitor-gate`,
+and one notification route (`gate=arena-visitor`). The route is merged into the existing policy
+tree: other routes are kept, and a tree it could not read is never overwritten.
+
+The source of truth is `grafana/provisioning/alerting/visitor-gate.yaml`, which self-hosted
+Grafana can load directly as file provisioning. The route fragment is in
+`grafana/notification-route.yaml`. A `policies:` provisioning file would replace the whole tree,
+so merge that fragment by hand on self-hosted Grafana.
+
+### 6. Let yourself in
+
+```bash
+node --env-file=.env.local scripts/visitor-owner-link.mjs
+```
+
+This prints a link that is valid for 10 minutes. Opening it gives that browser a 30-day pass.
+
+## The alert, for building it in the UI instead
+
+- **Query A** (Prometheus, instant):
+  `max by (code, requested_at, host, forwarded_for, tailscale_user, user_agent, language, approve_url, deny_url) (arena_visitor_pending{job="voice-studio"})`
+- **B**: Reduce A with *Last*, mode *Drop non-numeric*. **C**: Threshold B *is above* 0. Condition: C.
+- Evaluate every 30 s, pending period 0 s. No data → **OK** (nobody waiting is the normal state).
+  Error → Error.
+- Label `gate=arena-visitor`. Notification route: that matcher, group by `alertname, code`,
+  group wait 0 s, repeat 10 m.
+- Contact point: Telegram, parse mode **None**, *disable web page preview* on, *disable resolved
+  message* on, message `{{ template "arena_visitor.message" . }}` (the template is in the YAML).
+
+## Code
+
+`proxy.ts`, `lib/visitor-gate.ts` (tokens and config, no I/O), `lib/visitor-store.ts`
+(requests on disk), `lib/visitor-metrics.ts` (OTLP push), `lib/visitor-http.ts`,
+`app/api/visitor/{session,status,grant}`, `app/verify/page.tsx`.

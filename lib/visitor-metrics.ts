@@ -1,0 +1,143 @@
+// Visitor gate (docs/visitor-gate.md): pending verification requests as a Prometheus gauge in
+// Grafana Cloud, pushed over OTLP/HTTP (JSON). Grafana Alerting queries the gauge and sends the
+// Telegram message; this process never talks to Telegram itself.
+//
+//   arena_visitor_pending{job="voice-studio", code, requested_at, host, forwarded_for,
+//                         tailscale_user, user_agent, language, approve_url, deny_url} = 1 | 0
+//
+// 1 while the request is open, re-pushed every PUSH_MS so the series never goes stale; one
+// final 0 once it is approved, denied or expired, so the alert resolves right away. Unset
+// GRAFANA_OTLP_* means the gauge is not sent: the gate still works, only the phone stays quiet.
+
+import { REQUEST_TTL_S, publicBaseUrl, signGrant } from "./visitor-gate";
+import { forMetrics, markReported, type VisitorSession } from "./visitor-store";
+
+const PUSH_MS = 30_000;
+const SERVICE = "voice-studio";
+export const METRIC = "arena_visitor_pending";
+
+interface Target {
+  url: string;
+  auth: string;
+}
+
+function target(): Target | null {
+  const endpoint = (process.env.GRAFANA_OTLP_ENDPOINT ?? "").trim().replace(/\/+$/, "");
+  const user = (process.env.GRAFANA_OTLP_INSTANCE_ID ?? "").trim();
+  const token = (process.env.GRAFANA_OTLP_TOKEN ?? "").trim();
+  if (!endpoint || !user || !token) return null;
+  return { url: `${endpoint}/v1/metrics`, auth: `Basic ${Buffer.from(`${user}:${token}`).toString("base64")}` };
+}
+
+/** The signed one-tap link for one action on one request; it expires with the request. */
+export function grantUrl(session: VisitorSession, act: "approve" | "deny"): string {
+  const exp = Math.floor(Date.parse(session.createdAt) / 1000) + REQUEST_TTL_S;
+  const token = signGrant({ sid: session.id, act, exp });
+  const base = publicBaseUrl();
+  return token && base ? `${base}/api/visitor/grant?t=${token}` : "";
+}
+
+/** Label values exactly as Grafana will see them. Stable per request, so 1 and 0 land on one series. */
+export function labels(session: VisitorSession): Record<string, string> {
+  const m = session.meta;
+  return {
+    code: session.code,
+    requested_at: session.createdAt,
+    host: m.host.slice(0, 120),
+    forwarded_for: m.forwardedFor.slice(0, 120),
+    tailscale_user: m.tailscaleUser.slice(0, 120),
+    user_agent: m.userAgent.slice(0, 160),
+    language: m.language.slice(0, 60),
+    approve_url: grantUrl(session, "approve"),
+    deny_url: grantUrl(session, "deny"),
+  };
+}
+
+export function otlpBody(points: { session: VisitorSession; value: 0 | 1 }[], now = Date.now()) {
+  const attr = (key: string, value: string) => ({ key, value: { stringValue: value } });
+  return {
+    resourceMetrics: [
+      {
+        resource: { attributes: [attr("service.name", SERVICE)] },
+        scopeMetrics: [
+          {
+            scope: { name: "visitor-gate" },
+            metrics: [
+              {
+                name: METRIC,
+                description: "1 while a visitor waits for approval to enter the voice arena; 0 once settled",
+                gauge: {
+                  dataPoints: points.map(({ session, value }) => ({
+                    asInt: String(value),
+                    timeUnixNano: `${now}000000`,
+                    attributes: Object.entries(labels(session)).map(([k, v]) => attr(k, v)),
+                  })),
+                },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+const shared = globalThis as typeof globalThis & {
+  __visitorMetrics?: { timer: ReturnType<typeof setInterval> | null; warned: boolean; busy: boolean };
+};
+
+function state() {
+  shared.__visitorMetrics ??= { timer: null, warned: false, busy: false };
+  return shared.__visitorMetrics;
+}
+
+async function push(): Promise<void> {
+  const s = state();
+  if (s.busy) return;
+  s.busy = true;
+  try {
+    const { pending, settled } = await forMetrics();
+    if (!pending.length && !settled.length) {
+      if (s.timer) clearInterval(s.timer);
+      s.timer = null;
+      return;
+    }
+    const to = target();
+    if (!to) {
+      if (!s.warned) console.warn("[visitor-gate] GRAFANA_OTLP_* not set: pending requests are not sent to Grafana");
+      s.warned = true;
+      await markReported(settled.map((x) => x.id));
+      return;
+    }
+    const body = otlpBody([...pending.map((session) => ({ session, value: 1 as const })), ...settled.map((session) => ({ session, value: 0 as const }))]);
+    const res = await fetch(to.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: to.auth },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      console.warn(`[visitor-gate] Grafana OTLP push failed: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+      return;
+    }
+    await markReported(settled.map((x) => x.id));
+  } catch (e) {
+    // A Grafana outage never blocks a visitor or the owner: the next tick tries again.
+    console.warn(`[visitor-gate] Grafana OTLP push failed: ${e instanceof Error ? e.message : e}`);
+  } finally {
+    s.busy = false;
+  }
+}
+
+/**
+ * Keep pushing while anything is open; `now` also pushes at once (a request opened or settled).
+ * The visitor's polls call it without `now`, so a restarted server picks the loop back up.
+ */
+export function kick(now = false): void {
+  const s = state();
+  if (now || !s.timer) void push();
+  if (!s.timer) {
+    s.timer = setInterval(() => void push(), PUSH_MS);
+    s.timer.unref?.();
+  }
+}
