@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyGrant } from "@/lib/visitor-gate";
+import { OWNER_SID, verifyGrant } from "@/lib/visitor-gate";
 import { consumeOwnerGrant, settle } from "@/lib/visitor-store";
 import { kick } from "@/lib/visitor-metrics";
 import { escapeHtml, originOf, phonePage, setPassCookie } from "@/lib/visitor-http";
@@ -32,8 +32,9 @@ export async function GET(request: NextRequest) {
     if (!(await consumeOwnerGrant(grant.sid, grant.exp))) {
       return html(phonePage("Link already used", "Owner links work once. Print a new one with scripts/visitor-owner-link.mjs.", "no"), 403);
     }
-    const response = NextResponse.redirect(new URL("/arena", originOf(request)));
-    if (!setPassCookie(response, request, "owner", true)) {
+    // The owner's page: type a visitor's code here; it links on to the studio.
+    const response = NextResponse.redirect(new URL("/approve", originOf(request)));
+    if (!setPassCookie(response, request, OWNER_SID, true)) {
       return html(phonePage("Gate not configured", "VISITOR_GATE_SECRET is missing on the server.", "no"), 503);
     }
     return response;

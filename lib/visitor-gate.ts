@@ -142,6 +142,19 @@ export function verifyPass(value: string | null | undefined, now = nowS()): stri
   return want && sameString(sig, want) ? sid : null;
 }
 
+/** The pass id of the owner's own pass (scripts/visitor-owner-link.mjs); visitors get random ids. */
+export const OWNER_SID = "owner";
+
+/**
+ * A typed code in canonical form: "a94u5c", "A94 U5C" and "a94-u5c" are all "A94-U5C".
+ * Null when it cannot be one (wrong length, or a letter the alphabet never uses).
+ */
+export function normalizeCode(input: string): string | null {
+  const raw = input.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (raw.length !== 6 || [...raw].some((c) => !CODE_ALPHABET.includes(c))) return null;
+  return `${raw.slice(0, 3)}-${raw.slice(3)}`;
+}
+
 export function newSessionId(): string {
   return randomBytes(18).toString("base64url");
 }

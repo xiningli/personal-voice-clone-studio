@@ -123,6 +123,26 @@ export function settle(id: string, status: "approved" | "denied"): Promise<Visit
   });
 }
 
+/**
+ * Approve or deny the waiting request whose code the owner typed (the /approve page). Only an
+ * open request matches: codes are unique among pending requests, and an expired one is gone.
+ */
+export function settleByCode(code: string, status: "approved" | "denied"): Promise<VisitorSession | null> {
+  return update((sessions, now) => {
+    const s = sessions.find((x) => x.status === "pending" && x.code === code);
+    if (!s) return { result: null, changed: false };
+    s.status = status;
+    s.settledAt = new Date(now).toISOString();
+    s.reported = false;
+    return { result: s, changed: true };
+  });
+}
+
+/** How many visitors are waiting right now (shown on the owner's /approve page, codes withheld). */
+export function pendingCount(): Promise<number> {
+  return update((sessions) => ({ result: sessions.filter((s) => s.status === "pending").length, changed: false }));
+}
+
 /** What the metrics pusher reports: every open request, and settled ones not yet reported. */
 export function forMetrics(): Promise<{ pending: VisitorSession[]; settled: VisitorSession[] }> {
   return update((sessions) => ({

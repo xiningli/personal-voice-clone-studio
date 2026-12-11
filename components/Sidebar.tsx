@@ -59,6 +59,9 @@ export default function Sidebar() {
     }
   }
 
+  // The visitor gate's two screens stand alone: a waiting visitor has no studio to navigate yet,
+  // and the owner's /approve page is used on a phone, where the sidebar would take the screen.
+  if (/^\/(verify|approve)(\/|$)/.test(pathname)) return null;
   return (
     <aside className="w-64 bg-gray-900 text-gray-100 flex flex-col min-h-screen">
       <div className="p-5 border-b border-gray-700">

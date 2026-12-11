@@ -405,3 +405,17 @@ export interface VisitorStateResponse {
   expiresAt?: string;
   error?: string;
 }
+
+/** GET/POST /api/visitor/approve: the owner approves a visitor by typing the code they read out. */
+export interface VisitorApproveResponse {
+  /** Whether this browser holds the owner's pass; everything else needs it. */
+  owner: boolean;
+  /** Visitors waiting right now (codes are never listed: the owner types the one read to them). */
+  pending?: number;
+  /** POST: what happened to the typed code. */
+  result?: "approved" | "denied" | "not-found";
+  code?: string;
+  /** POST, on a match: who was let in, for a last look (country, browser). */
+  visitor?: { from: string; userAgent: string; language: string };
+  error?: string;
+}

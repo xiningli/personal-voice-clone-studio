@@ -11,6 +11,24 @@ file, `data/visitor-sessions.json`.
 
 ## How it works
 
+There are two ways for the owner to let a visitor in. They can be used together.
+
+**Typing the code (simplest; no Grafana or Telegram needed).** The visitor reads the code on
+their waiting screen to the owner (on a call, say). The owner types it on their phone at
+`/approve`, and the visitor's page moves on within two seconds. Typing it, rather than picking it
+from a list, is the check that the person let in is the one on the call. `/approve` works only in
+a browser holding the owner's pass (step 6; the owner link lands there). A visitor's pass lets
+them use the studio but never lets them approve anyone.
+
+```
+visitor: /verify shows A94-U5C ── reads it out ──▶ owner's phone: /approve, types A94-U5C
+                                                     │ POST /api/visitor/approve {code}
+                                                     ▼   (owner pass + JSON body)
+         /verify polls /api/visitor/status ◀── data/visitor-sessions.json: approved
+```
+
+**Telegram, through Grafana Alerting**, for when the owner is not expecting anyone:
+
 ```
 visitor ──/arena──▶ proxy.ts ── no pass ──▶ /verify (shows code, polls /api/visitor/status every 2 s)
                                               │ POST /api/visitor/session
