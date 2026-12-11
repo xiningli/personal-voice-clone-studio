@@ -167,6 +167,7 @@ export default function TTSPanel({ script, onAudioGenerated }: TTSPanelProps) {
       setError(err instanceof Error ? err.message : "Generation failed");
     } finally {
       setGenerating(false);
+      refreshHealth(); // generating loads the model
     }
   }
 

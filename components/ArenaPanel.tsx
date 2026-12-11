@@ -484,6 +484,7 @@ export default function ArenaPanel() {
       setError(err instanceof Error ? err.message : "Generation failed");
     } finally {
       setGenerating(false);
+      refreshHealth(); // generating loads the model: the chip would still say "not loaded"
     }
   }
 
@@ -510,6 +511,7 @@ export default function ArenaPanel() {
       setError(err instanceof Error ? err.message : "Sampling failed");
     } finally {
       setGenerating(false);
+      refreshHealth();
     }
   }
 

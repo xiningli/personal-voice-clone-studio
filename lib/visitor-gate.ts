@@ -6,6 +6,7 @@
 //   or the owner's own pass link (`owner`). Opaque, single query parameter, expires.
 // - a *pass*: the cookie an approved visitor carries; proxy.ts checks it on every arena request.
 
+import path from "path";
 import { CODE_CHARS } from "./visitor-code";
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from "crypto";
 
@@ -41,10 +42,14 @@ export function gated(rawPathname: string): boolean {
   // were served without a pass before this). A path that does not decode is gated (fail closed).
   let pathname: string;
   try {
-    pathname = decodeURIComponent(rawPathname).replace(/\/{2,}/g, "/");
+    pathname = decodeURIComponent(rawPathname).replace(/\\/g, "/").replace(/\/{2,}/g, "/");
   } catch {
     return true;
   }
+  // Dot segments too: "/audio/x%2f..%2farena/y.wav" decodes to /audio/x/../arena/y.wav, which a
+  // file handler resolves into /audio/arena. A path that climbs above the root is gated.
+  pathname = path.posix.normalize(pathname);
+  if (!pathname.startsWith("/") || pathname.startsWith("/..")) return true;
   // The gate's own pages and API, and Next's internals (assets, dev HMR), are never gated.
   // /approve checks the owner's pass itself, so a lapsed owner sees how to get a new one.
   if (/^\/(verify|approve|api\/visitor|_next)(\/|$)/.test(pathname) || pathname.startsWith("/__nextjs")) return false;
