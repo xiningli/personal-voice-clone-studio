@@ -29,7 +29,7 @@ visitor: /verify shows A94-U5C ── reads it out ──▶ owner's phone: /app
 
 **Paging through Grafana OnCall (SMS, a phone call, the Grafana IRM app).** With
 `ONCALL_WEBHOOK_URL` set, every new request POSTs to an OnCall webhook integration
-(`lib/visitor-oncall.ts`) carrying the code, the visitor's IP and country, a short browser label,
+(`lib/visitor-oncall.ts`) carrying the code, the visitor's IP (with Cloudflare's country code behind a tunnel), a short browser label,
 and the link `https://<public url>/approve?code=<code>`. OnCall runs the escalation chain it is
 routed to, and the owner's own notification rules (Grafana: Profile → IRM) decide how they are
 reached: push to the IRM app, SMS, a phone call that reads the code out. The page carries no

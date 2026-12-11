@@ -94,34 +94,28 @@ function state() {
   return shared.__visitorMetrics;
 }
 
-async function push(): Promise<void> {
-  const s = state();
-  if (s.busy) {
-    // The push in flight read its snapshot before this change: send another right after it.
-    s.again = true;
-    return;
-  }
-  s.busy = true;
-  s.again = false;
+/** OnCall paging, with its own failures reported as its own. True while anything is owed. */
+async function oncallStep(): Promise<boolean> {
   try {
-    // OnCall first: it pages and resolves on its own record (`paged`), independent of whether
-    // the OTLP push below succeeds. `owed` keeps the loop alive until every POST went through.
-    const owed = await syncOncall();
+    return await syncOncall();
+  } catch (e) {
+    console.warn(`[visitor-gate] OnCall paging failed: ${e instanceof Error ? e.message : e}`);
+    return true;
+  }
+}
+
+/** The OTLP gauge push. True while there is something to report (the loop must keep running). */
+async function otlpStep(): Promise<boolean> {
+  const s = state();
+  try {
     const { pending, settled } = await forMetrics();
-    if (!pending.length && !settled.length && !owed) {
-      if (s.timer) clearInterval(s.timer);
-      s.timer = null;
-      return;
-    }
-    // Something to report: the loop must be running, even if a push that saw an empty store
-    // stopped it a moment ago.
-    arm();
+    if (!pending.length && !settled.length) return false;
     const to = target();
     if (!to) {
       if (!s.warned && !oncallUrl()) console.warn("[visitor-gate] neither GRAFANA_OTLP_* nor ONCALL_WEBHOOK_URL is set: nobody is told about waiting visitors");
       s.warned = true;
       await markReported(settled.map((x) => x.id));
-      return;
+      return pending.length > 0;
     }
     const body = otlpBody([...pending.map((session) => ({ session, value: 1 as const })), ...settled.map((session) => ({ session, value: 0 as const }))]);
     const res = await fetch(to.url, {
@@ -132,12 +126,37 @@ async function push(): Promise<void> {
     });
     if (!res.ok) {
       console.warn(`[visitor-gate] Grafana OTLP push failed: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
-      return;
+      return true;
     }
     await markReported(settled.map((x) => x.id));
+    return true;
   } catch (e) {
     // A Grafana outage never blocks a visitor or the owner: the next tick tries again.
     console.warn(`[visitor-gate] Grafana OTLP push failed: ${e instanceof Error ? e.message : e}`);
+    return true;
+  }
+}
+
+async function push(): Promise<void> {
+  const s = state();
+  if (s.busy) {
+    // The push in flight read its snapshot before this change: send another right after it.
+    s.again = true;
+    return;
+  }
+  s.busy = true;
+  s.again = false;
+  try {
+    // OnCall and OTLP side by side: a slow or failing one never holds the other back.
+    const [oncallOwed, otlpOwed] = await Promise.all([oncallStep(), otlpStep()]);
+    if (oncallOwed || otlpOwed) {
+      // Something to report: the loop must be running, even if a push that saw an empty store
+      // stopped it a moment ago.
+      arm();
+    } else {
+      if (s.timer) clearInterval(s.timer);
+      s.timer = null;
+    }
   } finally {
     s.busy = false;
     if (s.again) void push();

@@ -38,11 +38,15 @@ export default function ApprovePage() {
   const input = useRef<HTMLInputElement>(null);
   // Opened from the OnCall page's link (/approve?code=A94-U5C): the code is filled in and the
   // visitor waiting with it is shown, so letting them in is one look and one tap.
-  const [waiting, setWaiting] = useState<VisitorApproveResponse["visitor"] | "gone" | null>(null);
+  const [waiting, setWaiting] = useState<VisitorApproveResponse["visitor"] | "gone" | "invalid" | null>(null);
+  // The code whose waiting visitor is shown; every refresh re-checks it, so the card disappears
+  // once that visitor is let in some other way (Telegram) or their code expires.
+  const lookup = useRef<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
-      const res = await fetch("/api/visitor/approve", { cache: "no-store" });
+      const asked = lookup.current;
+      const res = await fetch(`/api/visitor/approve${asked ? `?code=${encodeURIComponent(asked)}` : ""}`, { cache: "no-store" });
       const data = (await res.json().catch(() => null)) as VisitorApproveResponse | null;
       if (!data) {
         setProblem(`The studio answered HTTP ${res.status}.`);
@@ -52,6 +56,11 @@ export default function ApprovePage() {
       setProblem(res.status === 503 ? (data.error ?? "The visitor gate is not configured.") : null);
       setOwner(data.owner);
       if (data.owner) setPending(data.pending ?? 0);
+      if (data.owner && asked && lookup.current === asked) {
+        if (data.visitor) setWaiting(data.visitor);
+        else if (data.result === "not-found") setWaiting("gone");
+        else setWaiting("invalid");
+      }
     } catch {
       setProblem("The studio cannot be reached; retrying.");
     }
@@ -66,17 +75,12 @@ export default function ApprovePage() {
   useEffect(() => {
     const asked = new URLSearchParams(window.location.search).get("code");
     if (!asked) return;
-    setCode(formatTyped(asked).code);
-    void (async () => {
-      try {
-        const res = await fetch(`/api/visitor/approve?code=${encodeURIComponent(asked)}`, { cache: "no-store" });
-        const data = (await res.json()) as VisitorApproveResponse;
-        if (data.owner) setWaiting(data.visitor ?? "gone");
-      } catch {
-        // The plain form still works.
-      }
-    })();
-  }, []);
+    const typed = formatTyped(asked);
+    setCode(typed.code);
+    setRejected(typed.rejected);
+    lookup.current = asked;
+    void refresh();
+  }, [refresh]);
 
   async function submit(action: "approve" | "deny") {
     if (code.replace("-", "").length !== 6 || busy) return;
@@ -92,6 +96,8 @@ export default function ApprovePage() {
       if (data.result === "approved" || data.result === "denied") {
         setOutcome({ kind: data.result, code: data.code ?? code, visitor: data.visitor });
         setCode("");
+        lookup.current = null;
+        setWaiting(null);
       } else if (data.result === "not-found") {
         setOutcome({ kind: "not-found", code: data.code ?? code });
       } else {
@@ -143,6 +149,7 @@ export default function ApprovePage() {
           ref={input}
           value={code}
           onChange={(e) => {
+            lookup.current = null;
             setWaiting(null);
             const typed = formatTyped(e.target.value);
             setCode(typed.code);
@@ -159,12 +166,17 @@ export default function ApprovePage() {
           aria-label="Visitor code"
           className="w-full rounded-2xl border border-indigo-200 bg-indigo-50 px-4 py-5 text-center font-mono text-4xl font-bold tracking-[0.2em] text-indigo-900 placeholder:text-indigo-200 focus:outline-none focus:ring-2 focus:ring-indigo-400"
         />
+        {waiting === "invalid" && (
+          <p className="text-center text-xs text-amber-700">
+            The code in this link is not a valid code. Ask the visitor to read theirs out.
+          </p>
+        )}
         {waiting === "gone" && (
           <p className="text-center text-xs text-amber-700">
             No one is waiting with this code any more (approved, declined or expired).
           </p>
         )}
-        {waiting && waiting !== "gone" && (
+        {waiting && typeof waiting === "object" && (
           <div className="rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-700">
             <p className="text-xs uppercase tracking-wider text-gray-400">Waiting with this code</p>
             <p className="mt-1 font-medium">{waiting.from || "address unknown"}</p>

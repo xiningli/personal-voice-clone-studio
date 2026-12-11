@@ -7,6 +7,7 @@
 // The page carries no signed approval token: SMS is plain text. Its link opens /approve with the
 // code filled in, which still needs the owner's pass and a tap.
 
+import { createHash } from "node:crypto";
 import { forOncall, markPaged } from "./visitor-store";
 import { publicBaseUrl } from "./visitor-gate";
 import { proxied, visitorText } from "./visitor-labels";
@@ -31,11 +32,29 @@ export function spoken(code: string): string {
   return [...code.replace("-", "")].join(", ");
 }
 
+/**
+ * One alert group per request. Codes are unique only among open requests, so a new visitor can
+ * get the code of one whose "resolved" has not gone out yet; grouping by code would fold the new
+ * page into that group and close it with the old one. The request id is the visitor's cookie, so
+ * it is hashed rather than sent.
+ */
+export function alertId(session: VisitorSession): string {
+  return createHash("sha256").update(`oncall.${session.id}`).digest("hex").slice(0, 16);
+}
+
+let warnedNoBase = false;
+
 /** The webhook body; the integration's templates (scripts/oncall-visitor-gate.mjs) render it. */
 export function oncallPayload(session: VisitorSession, state: "firing" | "resolved"): Record<string, string> {
   const m = session.meta;
-  const base = publicBaseUrl() ?? "";
+  const base = publicBaseUrl();
+  if (!base && !warnedNoBase) {
+    // A relative link cannot be tapped from an SMS: send none rather than a dead one.
+    console.warn("[visitor-gate] VISITOR_GATE_PUBLIC_URL is not set: OnCall pages carry no approve link");
+    warnedNoBase = true;
+  }
   return {
+    alert_id: alertId(session),
     state,
     status: session.status,
     code: session.code,
@@ -45,7 +64,7 @@ export function oncallPayload(session: VisitorSession, state: "firing" | "resolv
     browser: browserLabel(m.userAgent),
     language: visitorText(m.language, 40),
     requested_at: session.createdAt,
-    approve_url: `${base}/approve?code=${encodeURIComponent(session.code)}`,
+    approve_url: base ? `${base}/approve?code=${encodeURIComponent(session.code)}` : "",
   };
 }
 
@@ -73,14 +92,13 @@ export async function syncOncall(): Promise<boolean> {
   const url = oncallUrl();
   if (!url) return false;
   const { toPage, toResolve } = await forOncall();
-  let owed = false;
-  for (const s of toPage) {
-    if (await post(url, oncallPayload(s, "firing"))) await markPaged(s.id, "firing");
-    else owed = true;
-  }
-  for (const s of toResolve) {
-    if (await post(url, oncallPayload(s, "resolved"))) await markPaged(s.id, "resolved");
-    else owed = true;
-  }
-  return owed;
+  // Resolves first, then new pages, each batch in parallel: one slow POST holds up no other.
+  const send = async (s: VisitorSession, state: "firing" | "resolved"): Promise<boolean> => {
+    if (!(await post(url, oncallPayload(s, state)))) return false;
+    await markPaged(s.id, state);
+    return true;
+  };
+  const resolved = await Promise.all(toResolve.map((s) => send(s, "resolved")));
+  const paged = await Promise.all(toPage.map((s) => send(s, "firing")));
+  return [...resolved, ...paged].some((ok) => !ok);
 }

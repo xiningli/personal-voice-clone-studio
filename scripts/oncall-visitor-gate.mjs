@@ -35,8 +35,9 @@ const MESSAGE = [
   "Approve: {{ payload.approve_url }}",
 ].join("\n");
 const TEMPLATES = {
-  // One alert group per request; the "resolved" POST closes it and stops the escalation.
-  grouping_key: "{{ payload.code }}",
+  // One alert group per request (alert_id, not the code: codes are reused once a request is
+  // settled); the "resolved" POST closes it and stops the escalation.
+  grouping_key: "{{ payload.alert_id }}",
   resolve_signal: '{{ payload.state == "resolved" }}',
   source_link: "{{ payload.approve_url }}",
   web: { title: TITLE, message: MESSAGE },
