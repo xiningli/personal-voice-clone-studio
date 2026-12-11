@@ -22,6 +22,7 @@ templates:
       {{ range .Alerts.Firing -}}
       {{ if .Labels.code -}}
       🔐 Voice arena: a visitor is waiting
+      (Host, browser and language are sent by the visitor; check the code with them.)
 
       Code: {{ .Labels.code }}
       Asked: {{ .Labels.requested_at }}
@@ -110,6 +111,8 @@ groups:
         labels:
           gate: arena-visitor
         annotations:
-          summary: "Visitor {{ $labels.code }} is waiting to enter the voice arena"
+          # .Labels rather than the dollar-sign shorthand: Grafana's file provisioning would
+          # expand that as an environment variable (to nothing).
+          summary: "Visitor {{ .Labels.code }} is waiting to enter the voice arena"
           description: "Approve or deny with the signed links in the Telegram message."
         isPaused: false

@@ -34,7 +34,16 @@ export function gateScope(): "arena" | "all" {
 const ARENA_PATHS = [/^\/arena(\/|$)/, /^\/api\/arena(\/|$)/, /^\/audio\/arena(\/|$)/];
 
 /** Whether a path needs a pass under the configured scope. The gate's own routes never do. */
-export function gated(pathname: string): boolean {
+export function gated(rawPathname: string): boolean {
+  // Decide on the path the server will actually serve. The static file server decodes it, so
+  // "/audio/%61rena/x.wav" and "/audio%2farena/x.wav" are /audio/arena/x.wav (measured: both
+  // were served without a pass before this). A path that does not decode is gated (fail closed).
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(rawPathname).replace(/\/{2,}/g, "/");
+  } catch {
+    return true;
+  }
   // The gate's own page and API, and Next's internals (assets, dev HMR), are never gated.
   if (/^\/(verify|api\/visitor|_next)(\/|$)/.test(pathname) || pathname.startsWith("/__nextjs")) return false;
   return gateScope() === "all" || ARENA_PATHS.some((re) => re.test(pathname));

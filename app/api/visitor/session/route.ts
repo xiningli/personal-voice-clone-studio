@@ -13,7 +13,7 @@ export const dynamic = "force-dynamic";
  * becomes the owner's Telegram message.
  */
 export async function POST(request: NextRequest) {
-  if (!gateEnabled() || verifyPass(request.cookies.get(PASS_COOKIE)?.value)) {
+  if (!gateEnabled() || (gateReady() && verifyPass(request.cookies.get(PASS_COOKIE)?.value))) {
     return NextResponse.json<VisitorStateResponse>({ status: "approved" });
   }
   if (!gateReady()) {

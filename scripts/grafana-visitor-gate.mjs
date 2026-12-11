@@ -74,6 +74,13 @@ function substitute(text, values) {
   });
 }
 
+/** "30s", "1m", "1h" (or a bare number of seconds) as seconds; anything else is an error. */
+function durationSeconds(value) {
+  const m = /^(\d+)\s*([smh]?)$/.exec(String(value).trim());
+  if (!m) throw new Error(`Unsupported rule-group interval: ${value} (use e.g. 30s, 1m)`);
+  return Number(m[1]) * { "": 1, s: 1, m: 60, h: 3600 }[m[2]];
+}
+
 async function promUid() {
   const given = env("GRAFANA_PROM_UID", false);
   if (given) return given;
@@ -120,7 +127,7 @@ async function main() {
     const folderUid = "visitor-gate";
     const folder = await api("GET", `/api/folders/${folderUid}`);
     if (!folder) await api("POST", "/api/folders", { uid: folderUid, title: g.folder });
-    const seconds = Number(String(g.interval).replace(/s$/, ""));
+    const seconds = durationSeconds(g.interval);
     await api("PUT", `/api/v1/provisioning/folder/${folderUid}/rule-groups/${encodeURIComponent(g.name)}`, {
       title: g.name,
       folderUid,

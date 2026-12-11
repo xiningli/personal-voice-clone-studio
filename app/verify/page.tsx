@@ -7,9 +7,11 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import type { VisitorStateResponse, VisitorStatus } from "@/lib/types";
 
-type Status = VisitorStatus | "loading" | "error";
+type Status = VisitorStatus | "lapsed" | "loading" | "error";
 
 const POLL_MS = 2000;
+/** Polls that may fail in a row (network, a server error page) before the screen says so. */
+const MAX_FAILED_POLLS = 5;
 
 /**
  * Where to go once approved: `next` resolved the way the browser will resolve it, and kept only
@@ -20,7 +22,10 @@ function sameOriginTarget(next: string | null): string {
   if (!next) return "/arena";
   try {
     const url = new URL(next, window.location.origin);
-    return url.origin === window.location.origin ? url.pathname + url.search + url.hash : "/arena";
+    if (url.origin !== window.location.origin) return "/arena";
+    // Back to this page (or an API) would only reload it, forever.
+    if (/^\/(verify|api)(\/|$)/.test(url.pathname)) return "/arena";
+    return url.pathname + url.search + url.hash;
   } catch {
     return "/arena";
   }
@@ -64,22 +69,32 @@ function Waiting() {
 
   useEffect(() => {
     if (status !== "pending") return;
+    let failed = 0;
     const timer = setInterval(async () => {
       setNow(Date.now());
+      let res: Response;
+      let data: VisitorStateResponse | null = null;
       try {
-        const res = await fetch("/api/visitor/status", { cache: "no-store" });
-        const data = (await res.json()) as VisitorStateResponse;
-        if (!active.current) return;
-        if (!res.ok) {
-          // A server that cannot issue the pass (misconfigured gate) must say so, not spin forever.
-          setMessage(data.error ?? `HTTP ${res.status}`);
-          setStatus("error");
-        } else if (data.status === "approved") enter();
-        else if (data.status === "denied" || data.status === "expired") setStatus(data.status);
-        else if (data.status === "none") setStatus("expired");
+        res = await fetch("/api/visitor/status", { cache: "no-store" });
+        data = (await res.json().catch(() => null)) as VisitorStateResponse | null;
       } catch {
-        // A missed poll is retried on the next tick.
+        res = new Response(null, { status: 0 });
       }
+      if (!active.current) return;
+      if (!res.ok || !data) {
+        // A missed poll is retried; a server that keeps failing (a misconfigured gate, an error
+        // page) must say so instead of spinning until the code runs out.
+        failed += 1;
+        if (failed >= MAX_FAILED_POLLS || (res.ok === false && res.status >= 500 && data?.error)) {
+          setMessage(data?.error ?? (res.status ? `The server answered HTTP ${res.status}.` : "The server cannot be reached."));
+          setStatus("error");
+        }
+        return;
+      }
+      failed = 0;
+      if (data.status === "approved") enter();
+      else if (data.status === "denied" || data.status === "expired" || data.status === "lapsed") setStatus(data.status);
+      else if (data.status === "none") setStatus("expired");
     }, POLL_MS);
     return () => clearInterval(timer);
   }, [status, enter]);
@@ -118,9 +133,15 @@ function Waiting() {
         </div>
       )}
 
-      {(status === "expired" || status === "error") && (
+      {(status === "expired" || status === "lapsed" || status === "error") && (
         <div className="rounded-2xl border border-amber-200 bg-amber-50 px-6 py-6 space-y-3 text-sm text-amber-800">
-          <p>{status === "expired" ? "This code expired before it was approved." : message}</p>
+          <p>
+            {status === "expired"
+              ? "This code expired before it was approved."
+              : status === "lapsed"
+                ? "Your request was approved, but this page did not pick it up in time. Ask again for a new code."
+                : message}
+          </p>
           <button
             onClick={() => void request()}
             className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm hover:bg-indigo-700 transition-colors"

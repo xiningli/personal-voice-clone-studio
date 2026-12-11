@@ -395,9 +395,12 @@ export interface VisitorSession {
   reported?: boolean;
 }
 
-/** POST /api/visitor/session and GET /api/visitor/status. `none`: no request (status only). */
+/**
+ * POST /api/visitor/session and GET /api/visitor/status. `none`: no request (status only).
+ * `lapsed`: approved, but the pass was not picked up within the claim window; ask again.
+ */
 export interface VisitorStateResponse {
-  status: VisitorStatus | "none";
+  status: VisitorStatus | "none" | "lapsed";
   code?: string;
   expiresAt?: string;
   error?: string;

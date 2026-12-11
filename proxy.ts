@@ -5,12 +5,13 @@
 // VISITOR_GATE_PUBLIC_URL, nobody passes (fail closed).
 
 import { NextResponse, type NextRequest } from "next/server";
-import { PASS_COOKIE, gateEnabled, gated, verifyPass } from "@/lib/visitor-gate";
+import { PASS_COOKIE, gateEnabled, gateReady, gated, verifyPass } from "@/lib/visitor-gate";
 
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
   if (!gateEnabled() || !gated(pathname)) return NextResponse.next();
-  if (verifyPass(request.cookies.get(PASS_COOKIE)?.value)) return NextResponse.next();
+  // A misconfigured gate (no secret or public URL) honours no pass at all, old ones included.
+  if (gateReady() && verifyPass(request.cookies.get(PASS_COOKIE)?.value)) return NextResponse.next();
   const page = request.method === "GET" && !pathname.startsWith("/api/") && !pathname.startsWith("/audio/");
   if (!page) {
     return NextResponse.json({ error: "This visitor is not verified yet.", verify: "/verify" }, { status: 401 });

@@ -30,7 +30,9 @@ function secure(request: NextRequest): boolean {
 
 export function setVisitorCookie(response: NextResponse, request: NextRequest, sid: string): void {
   response.cookies.set(VISITOR_COOKIE, sid, {
-    httpOnly: true, sameSite: "lax", secure: secure(request), path: "/", maxAge: REQUEST_TTL_S,
+    // The request lives REQUEST_TTL_S, and the deny cooldown and the approval claim window each
+    // run another REQUEST_TTL_S from the tap: the cookie has to outlast both.
+    httpOnly: true, sameSite: "lax", secure: secure(request), path: "/", maxAge: 2 * REQUEST_TTL_S,
   });
 }
 

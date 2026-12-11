@@ -37,17 +37,36 @@ export function grantUrl(session: VisitorSession, act: "approve" | "deny"): stri
   return token && base ? `${base}/api/visitor/grant?t=${token}` : "";
 }
 
+/**
+ * Headers a visitor can set themselves. Defanged so none turns into a tappable link in the
+ * plain-text Telegram message, where it would sit beside the real Approve link.
+ */
+function visitorText(value: string, max: number): string {
+  return value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/:\/\//g, ":∕∕").replace(/\./g, "․").slice(0, max);
+}
+
+/**
+ * Tailscale-User-Login and X-Forwarded-For only mean something when every request arrives
+ * through `tailscale serve`, which sets them. Reached directly, a visitor can send any value,
+ * so they are shown as unverified unless VISITOR_GATE_TRUST_PROXY_HEADERS=on says otherwise.
+ */
+function proxied(value: string, max: number): string {
+  if (!value) return "";
+  const trusted = (process.env.VISITOR_GATE_TRUST_PROXY_HEADERS ?? "").trim().toLowerCase() === "on";
+  return trusted ? value.slice(0, max) : `unverified: ${visitorText(value, max)}`;
+}
+
 /** Label values exactly as Grafana will see them. Stable per request, so 1 and 0 land on one series. */
 export function labels(session: VisitorSession): Record<string, string> {
   const m = session.meta;
   return {
     code: session.code,
     requested_at: session.createdAt,
-    host: m.host.slice(0, 120),
-    forwarded_for: m.forwardedFor.slice(0, 120),
-    tailscale_user: m.tailscaleUser.slice(0, 120),
-    user_agent: m.userAgent.slice(0, 160),
-    language: m.language.slice(0, 60),
+    host: visitorText(m.host, 120),
+    forwarded_for: proxied(m.forwardedFor, 120),
+    tailscale_user: proxied(m.tailscaleUser, 120),
+    user_agent: visitorText(m.userAgent, 160),
+    language: visitorText(m.language, 60),
     approve_url: grantUrl(session, "approve"),
     deny_url: grantUrl(session, "deny"),
   };
@@ -107,6 +126,9 @@ async function push(): Promise<void> {
       s.timer = null;
       return;
     }
+    // Something to report: the loop must be running, even if a push that saw an empty store
+    // stopped it a moment ago.
+    arm();
     const to = target();
     if (!to) {
       if (!s.warned) console.warn("[visitor-gate] GRAFANA_OTLP_* not set: pending requests are not sent to Grafana");
@@ -135,6 +157,13 @@ async function push(): Promise<void> {
   }
 }
 
+function arm(): void {
+  const s = state();
+  if (s.timer) return;
+  s.timer = setInterval(() => void push(), PUSH_MS);
+  s.timer.unref?.();
+}
+
 /**
  * Keep pushing while anything is open; `now` also pushes at once (a request opened or settled).
  * The visitor's polls call it without `now`, so a restarted server picks the loop back up.
@@ -142,8 +171,4 @@ async function push(): Promise<void> {
 export function kick(now = false): void {
   const s = state();
   if (now || !s.timer) void push();
-  if (!s.timer) {
-    s.timer = setInterval(() => void push(), PUSH_MS);
-    s.timer.unref?.();
-  }
 }

@@ -46,7 +46,9 @@ seconds.
 | Visitor sends `Host: evil.example` so the owner taps a real token into an attacker's site | Links are built only from the configured `VISITOR_GATE_PUBLIC_URL`, never from the request |
 | Telegram's link preview opens the approval link | Previews are disabled on the contact point, the link is on the tailnet (Telegram cannot reach it), and named preview fetchers (TelegramBot, Slackbot, …) are refused |
 | A visitor floods the owner's phone | At most 10 requests wait at once (`429` after that); a denied visitor gets the refusal again for 15 minutes instead of a new code; an approved visitor who reloads is let in, not paged again |
-| Misconfiguration | Gate on but no secret or public URL: nobody passes (fail closed), and `/verify` says the gate is not configured |
+| Misconfiguration | Gate on but no secret or public URL: nobody passes, existing passes included (fail closed), and `/verify` says the gate is not configured |
+| Percent-encoded paths (`/audio/%61rena/…`) | The path is decoded and its slashes collapsed before the gate decides, because the file server decodes it too; a path that does not decode is gated |
+| A visitor fakes who they are in the message | Host, browser and language come from the visitor and are labelled so. `Tailscale-User-Login` / `X-Forwarded-For` are shown as *unverified* unless `VISITOR_GATE_TRUST_PROXY_HEADERS=on`, which is only right when the studio is reachable solely through `tailscale serve` (bound to 127.0.0.1). URLs and domains in these fields are defanged so they never become links next to the real Approve link. Check the code with the visitor |
 
 **Grafana sees the links.** The signed approve/deny URLs travel as metric labels, so anyone who
 can query the stack's Prometheus can approve a waiting visitor for up to 15 minutes, provided they
@@ -82,6 +84,7 @@ VISITOR_GATE_SCOPE=arena                      # or: all
 VISITOR_GATE_SECRET=<openssl rand -base64 48>
 VISITOR_GATE_PUBLIC_URL=https://<machine>.<tailnet>.ts.net   # what the phone opens
 # VISITOR_PASS_HOURS=12   VISITOR_OWNER_PASS_DAYS=30
+# VISITOR_GATE_TRUST_PROXY_HEADERS=on   # only if the studio is reachable solely via tailscale serve
 
 GRAFANA_OTLP_ENDPOINT=https://otlp-gateway-prod-<region>.grafana.net/otlp
 GRAFANA_OTLP_INSTANCE_ID=<instance id>
@@ -101,7 +104,9 @@ Restart `npm run dev` after editing it.
 `VISITOR_GATE_PUBLIC_URL` must open on the phone. The simplest setup is `tailscale serve`, which
 gives the machine a real certificate on its tailnet name (the dev server's own certificate is
 self-signed, and a phone warns about it). It also adds the `Tailscale-User-Login` and
-`X-Forwarded-For` headers that appear in the message:
+`X-Forwarded-For` headers that appear in the message. Those headers are trustworthy only if
+nothing else can reach the dev server, so bind it to loopback
+(`next dev --hostname 127.0.0.1 …`) before setting `VISITOR_GATE_TRUST_PROXY_HEADERS=on`:
 
 ```bash
 tailscale serve --bg --https=443 https+insecure://localhost:3010
