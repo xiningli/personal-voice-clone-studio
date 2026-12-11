@@ -756,7 +756,7 @@ export default function ArenaPanel() {
                     <option value="">Add from preset…</option>
                     {presets.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.name}{p.language === "zh" ? " · 中文" : ""}
+                        {p.name}{p.language === "zh" ? " · Chinese" : ""}
                       </option>
                     ))}
                   </select>

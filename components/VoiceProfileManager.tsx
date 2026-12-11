@@ -385,6 +385,12 @@ function ProfileCard({
   onChanged: () => void;
 }) {
   const [showTakes, setShowTakes] = useState(false);
+  // Which takes the list shows: the "N accepted" / "N rejected" badges open it filtered.
+  const [takeFilter, setTakeFilter] = useState<"all" | "accept" | "reject">("all");
+  const openTakes = (filter: "all" | "accept" | "reject") => {
+    setTakeFilter(filter);
+    setShowTakes(true);
+  };
   const [takes, setTakes] = useState<Take[] | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadTranscript, setUploadTranscript] = useState("");
@@ -450,11 +456,27 @@ function ProfileCard({
             <h3 className="font-semibold text-gray-900">{profile.name}</h3>
             <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-xs">{emotionLabel(profile.emotion)}</span>
             <span className="px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 text-xs">{profile.language}</span>
-            <span className={`px-2 py-0.5 rounded-full text-xs ${ready ? "bg-green-50 text-green-700" : "bg-amber-50 text-amber-800"}`}>
-              {ready ? `${profile.acceptedTakes} accepted` : "no accepted take yet"}
-            </span>
+            {ready ? (
+              <button
+                type="button"
+                onClick={() => openTakes("accept")}
+                title="Listen to the accepted takes"
+                className="px-2 py-0.5 rounded-full text-xs bg-green-50 text-green-700 hover:bg-green-100 hover:underline"
+              >
+                ▶ {profile.acceptedTakes} accepted
+              </button>
+            ) : (
+              <span className="px-2 py-0.5 rounded-full text-xs bg-amber-50 text-amber-800">no accepted take yet</span>
+            )}
             {profile.rejectedTakes > 0 && (
-              <span className="px-2 py-0.5 rounded-full bg-gray-100 text-gray-500 text-xs">{profile.rejectedTakes} rejected</span>
+              <button
+                type="button"
+                onClick={() => openTakes("reject")}
+                title="Listen to the rejected takes and why QC refused them"
+                className="px-2 py-0.5 rounded-full bg-gray-100 text-gray-500 text-xs hover:bg-gray-200 hover:underline"
+              >
+                ▶ {profile.rejectedTakes} rejected
+              </button>
             )}
           </div>
           {profile.description && <p className="text-sm text-gray-500 mt-0.5">{profile.description}</p>}
@@ -501,7 +523,14 @@ function ProfileCard({
       )}
 
       <div className="flex flex-wrap gap-4 text-xs">
-        <button type="button" onClick={() => setShowTakes((s) => !s)} className="text-gray-600 hover:text-gray-900">
+        <button
+          type="button"
+          onClick={() => {
+            setTakeFilter("all");
+            setShowTakes((s) => !s);
+          }}
+          className="text-gray-600 hover:text-gray-900"
+        >
           {showTakes ? "▾ Hide takes" : `▸ Takes (${profile.acceptedTakes + profile.rejectedTakes})`}
         </button>
         <button type="button" onClick={() => setShowUpload((s) => !s)} className="text-gray-600 hover:text-gray-900">
@@ -547,21 +576,51 @@ function ProfileCard({
 
       {showTakes && (
         <div className="border border-gray-200 rounded-lg divide-y divide-gray-100">
-          {takes === null && <p className="px-4 py-3 text-sm text-gray-400">Loading…</p>}
-          {takes && takes.length === 0 && <p className="px-4 py-3 text-sm text-gray-400">No takes yet.</p>}
-          {takes?.map((t) => (
-            <div key={t.id} className="px-4 py-2.5 flex flex-wrap items-center gap-3 text-sm">
-              <span className={`px-2 py-0.5 rounded-full text-xs ${t.verdict !== "accept" ? "bg-amber-50 text-amber-700" : t.quality === "borderline" ? "bg-lime-50 text-lime-700" : "bg-green-50 text-green-700"}`}>
-                {t.verdict === "accept" && t.quality === "borderline" ? "borderline" : t.verdict}
-              </span>
-              <span className="text-gray-800 flex-1 min-w-48 truncate" title={t.text}>
-                {t.text}
-              </span>
-              <TakeMetricsLine t={t} />
-              <audio controls preload="none" src={`/api/corpus/takes/${t.id}?speaker=${SPEAKER}`} className="h-8 w-44" />
-              <button type="button" onClick={() => deleteTake(t.id)} className="text-xs text-gray-400 hover:text-red-600">
-                delete
+          <div className="px-4 py-2 flex items-center gap-1 text-xs" role="tablist" aria-label="Filter takes">
+            {(
+              [
+                ["all", `All (${takes?.length ?? profile.acceptedTakes + profile.rejectedTakes})`],
+                ["accept", `Accepted (${takes ? takes.filter((t) => t.verdict === "accept").length : profile.acceptedTakes})`],
+                ["reject", `Rejected (${takes ? takes.filter((t) => t.verdict === "reject").length : profile.rejectedTakes})`],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={takeFilter === id}
+                onClick={() => setTakeFilter(id)}
+                className={`px-2.5 py-1 rounded-md ${takeFilter === id ? "bg-gray-900 text-white" : "text-gray-600 hover:bg-gray-100"}`}
+              >
+                {label}
               </button>
+            ))}
+          </div>
+          {takes === null && <p className="px-4 py-3 text-sm text-gray-400">Loading…</p>}
+          {takes && takes.filter((t) => takeFilter === "all" || t.verdict === takeFilter).length === 0 && (
+            <p className="px-4 py-3 text-sm text-gray-400">No takes here.</p>
+          )}
+          {takes?.filter((t) => takeFilter === "all" || t.verdict === takeFilter).map((t) => (
+            <div key={t.id} className="px-4 py-2.5 space-y-1.5 text-sm">
+              {/* Player first, so it is in view however long the sentence is. */}
+              <div className="flex items-center gap-3 min-w-0">
+                <span className={`shrink-0 px-2 py-0.5 rounded-full text-xs ${t.verdict !== "accept" ? "bg-amber-50 text-amber-700" : t.quality === "borderline" ? "bg-lime-50 text-lime-700" : "bg-green-50 text-green-700"}`}>
+                  {t.verdict === "accept" && t.quality === "borderline" ? "borderline" : t.verdict}
+                </span>
+                <audio controls preload="none" src={`/api/corpus/takes/${t.id}?speaker=${SPEAKER}`} className="h-8 w-56 shrink-0" />
+                <span className="text-gray-800 min-w-0 flex-1 truncate" title={t.text}>
+                  {t.text}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <TakeMetricsLine t={t} />
+                {t.verdict === "reject" && t.reasons?.length > 0 && (
+                  <span className="text-xs text-amber-700">Rejected: {t.reasons.join(" · ")}</span>
+                )}
+                <button type="button" onClick={() => deleteTake(t.id)} className="ml-auto text-xs text-gray-400 hover:text-red-600">
+                  delete
+                </button>
+              </div>
             </div>
           ))}
         </div>
@@ -633,7 +692,7 @@ export default function VoiceProfileManager() {
       const res = await fetch("/api/tts/profiles", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name.trim() || `${emotionLabel(emotion).split(" / ")[0]} · ${language}`, language, emotion }),
+        body: JSON.stringify({ name: name.trim() || `${emotionLabel(emotion)} · ${language}`, language, emotion }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `Failed (${res.status})`);
@@ -651,7 +710,7 @@ export default function VoiceProfileManager() {
   async function deleteProfile(id: string) {
     const p = profiles.find((x) => x.id === id);
     const n = p ? p.acceptedTakes + p.rejectedTakes : 0;
-    const label = p ? `${emotionLabel(p.emotion).split(" / ")[1]} (${p.language})` : "this category";
+    const label = p ? `${emotionLabel(p.emotion)} (${p.language})` : "this category";
     if (!window.confirm(`Delete the ${label} profile and all ${n} takes of that category? Recordings are removed from disk. This cannot be undone.`)) return;
     if (sessionId === id) setSessionId(null);
     await fetch(`/api/tts/profiles/${id}`, { method: "DELETE" });
@@ -751,7 +810,7 @@ export default function VoiceProfileManager() {
                           : "bg-white text-gray-400 border-gray-200"
                       }`}
                     >
-                      {e.label.split(" / ")[1]} {sec > 0 ? fmtMin(sec) : ""}
+                      {e.label} {sec > 0 ? fmtMin(sec) : ""}
                     </span>
                   );
                 })}
@@ -774,7 +833,7 @@ export default function VoiceProfileManager() {
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder={`${emotionLabel(emotion).split(" / ")[0]} · ${language}`}
+                placeholder={`${emotionLabel(emotion)} · ${language}`}
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
               />
             </div>
@@ -822,7 +881,7 @@ export default function VoiceProfileManager() {
             <p className="text-xs text-gray-500 mt-2">How to read: {emotionHint(emotion)}</p>
             {profiles.some((p) => p.emotion === emotion && p.language === language) && (
               <p className="text-xs text-indigo-700 mt-1">
-                One profile per category: this {language} {emotionLabel(emotion).split(" / ")[1]} profile already exists, so the button below opens it and adds takes to it.
+                One profile per category: this {language} {emotionLabel(emotion)} profile already exists, so the button below opens it and adds takes to it.
               </p>
             )}
           </div>
