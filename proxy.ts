@@ -6,6 +6,7 @@
 
 import { NextResponse, type NextRequest } from "next/server";
 import { PASS_COOKIE, gateEnabled, gateReady, gated, verifyPass } from "@/lib/visitor-gate";
+import { originOf } from "@/lib/visitor-http";
 
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
@@ -16,10 +17,11 @@ export function proxy(request: NextRequest) {
   if (!page) {
     return NextResponse.json({ error: "This visitor is not verified yet.", verify: "/verify" }, { status: 401 });
   }
-  // A relative Location: request.url carries the bind address (127.0.0.1:3011 behind a tunnel),
-  // not the host the browser used, so an absolute URL built from it would point nowhere.
-  const target = `/verify?${new URLSearchParams({ next: pathname + search })}`;
-  return new NextResponse(null, { status: 307, headers: { Location: target } });
+  // request.url carries the bind address (127.0.0.1:3011 behind a tunnel), not the host the
+  // browser used, and Next refuses a relative Location here: build it from the request's Host.
+  const url = new URL("/verify", originOf(request));
+  url.searchParams.set("next", pathname + search);
+  return NextResponse.redirect(url);
 }
 
 export const config = {
