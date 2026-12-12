@@ -73,22 +73,10 @@ export async function POST(request: NextRequest) {
   if (!name) return Response.json({ error: "name is required" }, { status: 400 });
 
   // One profile per category: creating (emotion, language) again returns the existing
-  // profile instead of splitting its takes across two ids.
-  const existing = (await getProfiles()).find((p) => p.emotion === emotion && p.language === language);
-  if (existing && !upload) {
-    return Response.json({ ...existing, existing: true }, { status: 200 });
-  }
-  if (existing && upload) {
-    const take = await ingestTake({
-      file: upload.file, promptId: `upload-${Date.now()}`, text: upload.transcript, emotion, language,
-      sessionId: "upload", profileId: existing.id,
-    });
-    const updated = (await refreshProfilePrompt(existing)) ?? existing;
-    return Response.json({ ...updated, existing: true, take }, { status: 200 });
-  }
-
+  // profile instead of splitting its takes across two ids. createProfile checks this under the
+  // store lock, so two requests arriving together still end up with one profile.
   const now = new Date().toISOString();
-  const profile: VoiceProfile = {
+  const draft: VoiceProfile = {
     id: uuid(),
     name,
     description,
@@ -100,7 +88,16 @@ export async function POST(request: NextRequest) {
     createdAt: now,
     updatedAt: now,
   };
-  await createProfile(profile);
+  const profile = await createProfile(draft);
+  if (profile.id !== draft.id) {
+    if (!upload) return Response.json({ ...profile, existing: true }, { status: 200 });
+    const take = await ingestTake({
+      file: upload.file, promptId: `upload-${Date.now()}`, text: upload.transcript, emotion, language,
+      sessionId: "upload", profileId: profile.id,
+    });
+    const updated = (await refreshProfilePrompt(profile)) ?? profile;
+    return Response.json({ ...updated, existing: true, take }, { status: 200 });
+  }
 
   if (!upload) return Response.json(profile, { status: 201 });
 

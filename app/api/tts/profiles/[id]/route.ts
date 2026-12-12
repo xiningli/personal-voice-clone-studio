@@ -1,8 +1,8 @@
 import { NextRequest } from "next/server";
 import fs from "fs/promises";
-import { getProfile, getProfiles, deleteProfile, updateProfile, publicPathToAbs } from "@/lib/storage";
+import { CategoryTaken, getProfile, deleteProfile, updateProfile, publicPathToAbs } from "@/lib/storage";
 import { refreshProfilePrompt } from "@/lib/profile-prompt";
-import { deleteProfileTakes, profileTakes } from "@/lib/corpus";
+import { deleteProfileTakes, getTakes, profileTakes } from "@/lib/corpus";
 import { EMOTIONS } from "@/lib/reading-scripts";
 import type { Language, VoiceProfile } from "@/lib/types";
 
@@ -30,14 +30,24 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
   const language = patch.language ?? profile.language;
   const emotion = patch.emotion ?? profile.emotion;
   const recategorised = language !== profile.language || emotion !== profile.emotion;
-  // One profile per category: takes belong to a profile by category, so two profiles of one
-  // category would share (and on deletion delete) each other's takes.
-  if (recategorised && (await getProfiles()).some((p) => p.id !== id && p.language === language && p.emotion === emotion)) {
-    return Response.json({ error: `A ${language} ${emotion} profile already exists.` }, { status: 409 });
+  // A profile is its category: the takes recorded on it were read for that emotion and stay
+  // linked to it by id, so moving it would mix emotions in its prompt and leave its old
+  // category free for a second profile that owns the same takes. Only an empty one can move.
+  if (recategorised && (await getTakes()).some((t) => t.profileId === id)) {
+    return Response.json(
+      { error: "This profile has recordings for its emotion and language; create a new profile for the other category instead." },
+      { status: 409 }
+    );
   }
-  const updated = await updateProfile(id, patch);
+  let updated: VoiceProfile | null;
+  try {
+    updated = await updateProfile(id, patch); // refuses a category another profile holds, under the lock
+  } catch (err) {
+    if (err instanceof CategoryTaken) return Response.json({ error: err.message }, { status: 409 });
+    throw err;
+  }
   if (!updated) return Response.json({ error: "Profile not found" }, { status: 404 });
-  // Its takes are now another category's: the prompt is rebuilt from the new category.
+  // It now owns the new category's takes (recorded without a profile): rebuild from those.
   return Response.json(recategorised ? ((await refreshProfilePrompt(updated)) ?? updated) : updated);
 }
 

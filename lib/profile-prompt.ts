@@ -4,10 +4,25 @@ import { DEFAULT_SPEAKER, rebuildProfilePrompt, takeBelongs } from "./corpus";
 import { getProfiles, updateProfile } from "./storage";
 import type { Take, VoiceProfile } from "./types";
 
+// One rebuild per profile at a time: the prompt wav is written under a fixed name, so two
+// overlapping rebuilds could save one's transcript with the other's audio.
+const shared = globalThis as typeof globalThis & { __profileRebuilds?: Map<string, Promise<unknown>> };
+const rebuilds = (shared.__profileRebuilds ??= new Map());
+
 /** Rebuild one profile's prompt from its accepted takes; null when the profile is gone. */
-export async function refreshProfilePrompt(profile: VoiceProfile, speakerId = DEFAULT_SPEAKER): Promise<VoiceProfile | null> {
-  const derived = await rebuildProfilePrompt(profile, speakerId);
-  return updateProfile(profile.id, { ...derived, updatedAt: new Date().toISOString() });
+export function refreshProfilePrompt(profile: VoiceProfile, speakerId = DEFAULT_SPEAKER): Promise<VoiceProfile | null> {
+  const run = async () => {
+    const derived = await rebuildProfilePrompt(profile, speakerId);
+    return updateProfile(profile.id, { ...derived, updatedAt: new Date().toISOString() });
+  };
+  const prev = rebuilds.get(profile.id) ?? Promise.resolve();
+  const next = prev.then(run, run);
+  const settled = next.catch(() => undefined);
+  rebuilds.set(profile.id, settled);
+  void settled.then(() => {
+    if (rebuilds.get(profile.id) === settled) rebuilds.delete(profile.id);
+  });
+  return next;
 }
 
 /**

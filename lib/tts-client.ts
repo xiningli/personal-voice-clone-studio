@@ -95,7 +95,8 @@ export async function prepareReference(params: {
 
 export async function backendHealth(): Promise<Record<string, unknown> | null> {
   try {
-    const r = await fetch(`${TTS_ENDPOINT}/health`, { cache: "no-store" });
+    // Short: callers fall back when the backend does not answer (stats, export, sampling).
+    const r = await fetch(`${TTS_ENDPOINT}/health`, { cache: "no-store", signal: AbortSignal.timeout(4000) });
     if (!r.ok) return null;
     return (await r.json()) as Record<string, unknown>;
   } catch {

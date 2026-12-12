@@ -91,27 +91,45 @@ export async function getProfile(id: string): Promise<VoiceProfile | null> {
   return profiles.find((p) => p.id === id) ?? null;
 }
 
-export async function createProfile(profile: VoiceProfile): Promise<void> {
-  await locked(async () => {
+/** A profile already holds that (language, emotion): there is one profile per category. */
+export class CategoryTaken extends Error {
+  constructor(public readonly existing: VoiceProfile) {
+    super(`A ${existing.language} ${existing.emotion} profile already exists.`);
+  }
+}
+
+/**
+ * Store a new profile. One profile per category, checked inside the lock so two requests
+ * arriving together cannot both create one: the later gets the profile already stored for
+ * that category back, and the caller treats it as "existing".
+ */
+export async function createProfile(profile: VoiceProfile): Promise<VoiceProfile> {
+  return locked(async () => {
     const profiles = await getProfiles();
-    if (profiles.some((p) => p.id === profile.id)) throw new Error(`profile ${profile.id} already exists`);
+    const same = profiles.find((p) => p.language === profile.language && p.emotion === profile.emotion);
+    if (same) return same;
     profiles.push(profile);
     await writeJson(PROFILES_FILE, profiles);
+    return profile;
   });
 }
 
 /**
  * Apply a change to the stored profile, read inside the lock, and return the result. A
  * profile deleted meanwhile (e.g. while a take was in QC) stays deleted: null is returned.
+ * Moving it onto a category another profile holds throws CategoryTaken.
  */
 export async function updateProfile(id: string, patch: Partial<Omit<VoiceProfile, "id">>): Promise<VoiceProfile | null> {
   return locked(async () => {
     const profiles = await getProfiles();
     const idx = profiles.findIndex((p) => p.id === id);
     if (idx < 0) return null;
-    profiles[idx] = { ...profiles[idx], ...patch, id };
+    const next = { ...profiles[idx], ...patch, id };
+    const clash = profiles.find((p) => p.id !== id && p.language === next.language && p.emotion === next.emotion);
+    if (clash) throw new CategoryTaken(clash);
+    profiles[idx] = next;
     await writeJson(PROFILES_FILE, profiles);
-    return profiles[idx];
+    return next;
   });
 }
 
@@ -142,6 +160,24 @@ export async function getArenaRound(id: string): Promise<ArenaRound | null> {
   return rounds.find((r) => r.id === id) ?? null;
 }
 
+/**
+ * Change a stored round in place: `change` gets the round as stored now (read inside the lock)
+ * and returns the new one, or null to leave it. Long jobs (the metrics backfill) use this so
+ * they never write back a copy read minutes earlier.
+ */
+export async function updateArenaRound(id: string, change: (round: ArenaRound) => ArenaRound | null): Promise<boolean> {
+  return locked(async () => {
+    const rounds = await getArenaRounds();
+    const idx = rounds.findIndex((r) => r.id === id);
+    if (idx < 0) return false;
+    const next = change(rounds[idx]);
+    if (!next) return false;
+    rounds[idx] = next;
+    await writeJson(ARENA_ROUNDS_FILE, rounds);
+    return true;
+  });
+}
+
 export async function saveArenaRound(round: ArenaRound): Promise<void> {
   await locked(async () => {
     const rounds = await getArenaRounds();
@@ -160,10 +196,36 @@ async function readVotes(): Promise<ArenaVote[]> {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw err;
   }
-  return text
-    .split("\n")
-    .filter((line) => line.trim())
-    .map((line) => JSON.parse(line) as ArenaVote);
+  // An append cut short (a crash mid-write) leaves one line that does not parse: skip it
+  // rather than take the whole arena down with it.
+  const votes: ArenaVote[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      votes.push(JSON.parse(line) as ArenaVote);
+    } catch {
+      console.warn("arena-votes.jsonl: skipping a line that does not parse");
+    }
+  }
+  return votes;
+}
+
+/** Whether the votes file ends mid-line (an append cut short), so the next one starts afresh. */
+async function votesEndMidLine(): Promise<boolean> {
+  try {
+    const fh = await fs.open(ARENA_VOTES_FILE, "r");
+    try {
+      const { size } = await fh.stat();
+      if (size === 0) return false;
+      const last = Buffer.alloc(1);
+      await fh.read(last, 0, 1, size - 1);
+      return last[0] !== 0x0a;
+    } finally {
+      await fh.close();
+    }
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -182,7 +244,8 @@ export async function appendArenaVote(vote: ArenaVote): Promise<boolean> {
   await ensureDirs();
   return locked(async () => {
     if ((await readVotes()).some((v) => v.roundId === vote.roundId)) return false;
-    await fs.appendFile(ARENA_VOTES_FILE, JSON.stringify(vote) + "\n", "utf-8");
+    const lead = (await votesEndMidLine()) ? "\n" : "";
+    await fs.appendFile(ARENA_VOTES_FILE, lead + JSON.stringify(vote) + "\n", "utf-8");
     return true;
   });
 }
