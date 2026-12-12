@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
 import { takeBelongs } from "@/lib/corpus";
-import { getTakes, DEFAULT_SPEAKER, rebuildProfilePrompt } from "@/lib/corpus";
+import { getTakes, DEFAULT_SPEAKER } from "@/lib/corpus";
 import { ingestTake } from "@/lib/take-ingest";
-import { getProfile, saveProfile } from "@/lib/storage";
+import { getProfile } from "@/lib/storage";
+import { refreshOwnersOf } from "@/lib/profile-prompt";
 import type { Language } from "@/lib/types";
 
 export const maxDuration = 300;
@@ -61,9 +62,7 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: err instanceof Error ? err.message : "QC failed" }, { status: 502 });
   }
 
-  if (profile && take.verdict === "accept") {
-    Object.assign(profile, await rebuildProfilePrompt(profile, speakerId), { updatedAt: new Date().toISOString() });
-    await saveProfile(profile);
-  }
+  // With or without a profile id: the take feeds its category's profile either way.
+  if (take.verdict === "accept") await refreshOwnersOf(take, speakerId);
   return Response.json(take, { status: 201 });
 }

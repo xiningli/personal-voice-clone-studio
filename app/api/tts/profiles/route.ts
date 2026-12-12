@@ -1,7 +1,8 @@
 import { NextRequest } from "next/server";
 import { v4 as uuid } from "uuid";
-import { getProfiles, saveProfile } from "@/lib/storage";
-import { getTakes, DEFAULT_SPEAKER, rebuildProfilePrompt, takeBelongs } from "@/lib/corpus";
+import { createProfile, getProfiles } from "@/lib/storage";
+import { refreshProfilePrompt } from "@/lib/profile-prompt";
+import { getTakes, DEFAULT_SPEAKER, takeBelongs } from "@/lib/corpus";
 import { EMOTIONS } from "@/lib/reading-scripts";
 import { ingestTake } from "@/lib/take-ingest";
 import type { VoiceProfile, VoiceProfileSummary, Language } from "@/lib/types";
@@ -72,23 +73,10 @@ export async function POST(request: NextRequest) {
   if (!name) return Response.json({ error: "name is required" }, { status: 400 });
 
   // One profile per category: creating (emotion, language) again returns the existing
-  // profile instead of splitting its takes across two ids.
-  const existing = (await getProfiles()).find((p) => p.emotion === emotion && p.language === language);
-  if (existing && !upload) {
-    return Response.json({ ...existing, existing: true }, { status: 200 });
-  }
-  if (existing && upload) {
-    const take = await ingestTake({
-      file: upload.file, promptId: `upload-${Date.now()}`, text: upload.transcript, emotion, language,
-      sessionId: "upload", profileId: existing.id,
-    });
-    Object.assign(existing, await rebuildProfilePrompt(existing), { updatedAt: new Date().toISOString() });
-    await saveProfile(existing);
-    return Response.json({ ...existing, existing: true, take }, { status: 200 });
-  }
-
+  // profile instead of splitting its takes across two ids. createProfile checks this under the
+  // store lock, so two requests arriving together still end up with one profile.
   const now = new Date().toISOString();
-  const profile: VoiceProfile = {
+  const draft: VoiceProfile = {
     id: uuid(),
     name,
     description,
@@ -100,7 +88,16 @@ export async function POST(request: NextRequest) {
     createdAt: now,
     updatedAt: now,
   };
-  await saveProfile(profile);
+  const profile = await createProfile(draft);
+  if (profile.id !== draft.id) {
+    if (!upload) return Response.json({ ...profile, existing: true }, { status: 200 });
+    const take = await ingestTake({
+      file: upload.file, promptId: `upload-${Date.now()}`, text: upload.transcript, emotion, language,
+      sessionId: "upload", profileId: profile.id,
+    });
+    const updated = (await refreshProfilePrompt(profile)) ?? profile;
+    return Response.json({ ...updated, existing: true, take }, { status: 200 });
+  }
 
   if (!upload) return Response.json(profile, { status: 201 });
 
@@ -114,11 +111,8 @@ export async function POST(request: NextRequest) {
       sessionId: "upload",
       profileId: profile.id,
     });
-    if (take.verdict === "accept") {
-      Object.assign(profile, await rebuildProfilePrompt(profile), { updatedAt: new Date().toISOString() });
-      await saveProfile(profile);
-    }
-    return Response.json({ ...profile, take }, { status: 201 });
+    const saved = take.verdict === "accept" ? await refreshProfilePrompt(profile) : profile;
+    return Response.json({ ...(saved ?? profile), take }, { status: 201 });
   } catch (err) {
     return Response.json({ ...profile, error: err instanceof Error ? err.message : "QC failed" }, { status: 502 });
   }

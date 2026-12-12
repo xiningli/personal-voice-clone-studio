@@ -1,5 +1,6 @@
 import fs from "fs/promises";
 import path from "path";
+import { randomUUID } from "crypto";
 import type { VoiceProfile, ArenaRound, ArenaVote, VoiceStylePreset } from "./types";
 
 const ROOT = process.cwd();
@@ -19,18 +20,39 @@ async function ensureDirs() {
   await fs.mkdir(ARENA_DIR, { recursive: true });
 }
 
+/**
+ * Read a JSON store. Only a missing file means "empty": a file that does not parse throws,
+ * so a read-modify-write can never turn a damaged (or half-written) store into [] and save
+ * that over it.
+ */
 async function readJson<T>(filePath: string, fallback: T): Promise<T> {
+  let data: string;
   try {
-    const data = await fs.readFile(filePath, "utf-8");
-    return JSON.parse(data) as T;
-  } catch {
-    return fallback;
+    data = await fs.readFile(filePath, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return fallback;
+    throw err;
   }
+  return JSON.parse(data) as T;
 }
 
+/** Write through a temporary file and rename it, so readers never see a half-written store. */
 async function writeJson<T>(filePath: string, data: T): Promise<void> {
   await ensureDirs();
-  await fs.writeFile(filePath, JSON.stringify(data, null, 2), "utf-8");
+  const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(data, null, 2), "utf-8");
+  await fs.rename(tmp, filePath);
+}
+
+// Every read-modify-write of the stores runs on one promise chain, so two requests finishing
+// together (two tabs, a visitor, the metrics backfill) cannot drop each other's change. The
+// chain lives on globalThis so route bundles that each load this module still share it.
+const shared = globalThis as typeof globalThis & { __studioStoreChain?: Promise<unknown> };
+
+function locked<T>(fn: () => Promise<T>): Promise<T> {
+  const run = (shared.__studioStoreChain ?? Promise.resolve()).then(fn, fn);
+  shared.__studioStoreChain = run.catch(() => undefined);
+  return run;
 }
 
 /** Map a public URL path like /audio/uploads/x.wav to its absolute path on disk. */
@@ -69,23 +91,56 @@ export async function getProfile(id: string): Promise<VoiceProfile | null> {
   return profiles.find((p) => p.id === id) ?? null;
 }
 
-export async function saveProfile(profile: VoiceProfile): Promise<void> {
-  const profiles = await getProfiles();
-  const idx = profiles.findIndex((p) => p.id === profile.id);
-  if (idx >= 0) {
-    profiles[idx] = profile;
-  } else {
-    profiles.push(profile);
+/** A profile already holds that (language, emotion): there is one profile per category. */
+export class CategoryTaken extends Error {
+  constructor(public readonly existing: VoiceProfile) {
+    super(`A ${existing.language} ${existing.emotion} profile already exists.`);
   }
-  await writeJson(PROFILES_FILE, profiles);
+}
+
+/**
+ * Store a new profile. One profile per category, checked inside the lock so two requests
+ * arriving together cannot both create one: the later gets the profile already stored for
+ * that category back, and the caller treats it as "existing".
+ */
+export async function createProfile(profile: VoiceProfile): Promise<VoiceProfile> {
+  return locked(async () => {
+    const profiles = await getProfiles();
+    const same = profiles.find((p) => p.language === profile.language && p.emotion === profile.emotion);
+    if (same) return same;
+    profiles.push(profile);
+    await writeJson(PROFILES_FILE, profiles);
+    return profile;
+  });
+}
+
+/**
+ * Apply a change to the stored profile, read inside the lock, and return the result. A
+ * profile deleted meanwhile (e.g. while a take was in QC) stays deleted: null is returned.
+ * Moving it onto a category another profile holds throws CategoryTaken.
+ */
+export async function updateProfile(id: string, patch: Partial<Omit<VoiceProfile, "id">>): Promise<VoiceProfile | null> {
+  return locked(async () => {
+    const profiles = await getProfiles();
+    const idx = profiles.findIndex((p) => p.id === id);
+    if (idx < 0) return null;
+    const next = { ...profiles[idx], ...patch, id };
+    const clash = profiles.find((p) => p.id !== id && p.language === next.language && p.emotion === next.emotion);
+    if (clash) throw new CategoryTaken(clash);
+    profiles[idx] = next;
+    await writeJson(PROFILES_FILE, profiles);
+    return next;
+  });
 }
 
 export async function deleteProfile(id: string): Promise<boolean> {
-  const profiles = await getProfiles();
-  const filtered = profiles.filter((p) => p.id !== id);
-  if (filtered.length === profiles.length) return false;
-  await writeJson(PROFILES_FILE, filtered);
-  return true;
+  return locked(async () => {
+    const profiles = await getProfiles();
+    const filtered = profiles.filter((p) => p.id !== id);
+    if (filtered.length === profiles.length) return false;
+    await writeJson(PROFILES_FILE, filtered);
+    return true;
+  });
 }
 
 // Style presets (read-only from styles/voice-presets.json)
@@ -105,30 +160,94 @@ export async function getArenaRound(id: string): Promise<ArenaRound | null> {
   return rounds.find((r) => r.id === id) ?? null;
 }
 
-export async function saveArenaRound(round: ArenaRound): Promise<void> {
-  const rounds = await getArenaRounds();
-  const idx = rounds.findIndex((r) => r.id === round.id);
-  if (idx >= 0) rounds[idx] = round;
-  else rounds.push(round);
-  await writeJson(ARENA_ROUNDS_FILE, rounds);
+/**
+ * Change a stored round in place: `change` gets the round as stored now (read inside the lock)
+ * and returns the new one, or null to leave it. Long jobs (the metrics backfill) use this so
+ * they never write back a copy read minutes earlier.
+ */
+export async function updateArenaRound(id: string, change: (round: ArenaRound) => ArenaRound | null): Promise<boolean> {
+  return locked(async () => {
+    const rounds = await getArenaRounds();
+    const idx = rounds.findIndex((r) => r.id === id);
+    if (idx < 0) return false;
+    const next = change(rounds[idx]);
+    if (!next) return false;
+    rounds[idx] = next;
+    await writeJson(ARENA_ROUNDS_FILE, rounds);
+    return true;
+  });
 }
 
-export async function getArenaVotes(): Promise<ArenaVote[]> {
-  await ensureDirs();
+export async function saveArenaRound(round: ArenaRound): Promise<void> {
+  await locked(async () => {
+    const rounds = await getArenaRounds();
+    const idx = rounds.findIndex((r) => r.id === round.id);
+    if (idx >= 0) rounds[idx] = round;
+    else rounds.push(round);
+    await writeJson(ARENA_ROUNDS_FILE, rounds);
+  });
+}
+
+async function readVotes(): Promise<ArenaVote[]> {
+  let text: string;
   try {
-    const text = await fs.readFile(ARENA_VOTES_FILE, "utf-8");
-    return text
-      .split("\n")
-      .filter((line) => line.trim())
-      .map((line) => JSON.parse(line) as ArenaVote);
+    text = await fs.readFile(ARENA_VOTES_FILE, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw err;
+  }
+  // An append cut short (a crash mid-write) leaves one line that does not parse: skip it
+  // rather than take the whole arena down with it.
+  const votes: ArenaVote[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      votes.push(JSON.parse(line) as ArenaVote);
+    } catch {
+      console.warn("arena-votes.jsonl: skipping a line that does not parse");
+    }
+  }
+  return votes;
+}
+
+/** Whether the votes file ends mid-line (an append cut short), so the next one starts afresh. */
+async function votesEndMidLine(): Promise<boolean> {
+  try {
+    const fh = await fs.open(ARENA_VOTES_FILE, "r");
+    try {
+      const { size } = await fh.stat();
+      if (size === 0) return false;
+      const last = Buffer.alloc(1);
+      await fh.read(last, 0, 1, size - 1);
+      return last[0] !== 0x0a;
+    } finally {
+      await fh.close();
+    }
   } catch {
-    return [];
+    return false;
   }
 }
 
-export async function appendArenaVote(vote: ArenaVote): Promise<void> {
+/**
+ * Votes, one per round: the first vote on a round is the vote. A second one (two tabs, or
+ * from before the server refused them) is ignored, so every consumer (Elo, BT, pairs,
+ * reliability, the UI) counts the same votes.
+ */
+export async function getArenaVotes(): Promise<ArenaVote[]> {
   await ensureDirs();
-  await fs.appendFile(ARENA_VOTES_FILE, JSON.stringify(vote) + "\n", "utf-8");
+  const seen = new Set<string>();
+  return (await readVotes()).filter((v) => !seen.has(v.roundId) && !!seen.add(v.roundId));
+}
+
+/** Append a vote unless its round already has one; returns whether it was stored. */
+export async function appendArenaVote(vote: ArenaVote): Promise<boolean> {
+  await ensureDirs();
+  return locked(async () => {
+    if ((await readVotes()).some((v) => v.roundId === vote.roundId)) return false;
+    const lead = (await votesEndMidLine()) ? "\n" : "";
+    await fs.appendFile(ARENA_VOTES_FILE, lead + JSON.stringify(vote) + "\n", "utf-8");
+    return true;
+  });
 }
 
 // File operations

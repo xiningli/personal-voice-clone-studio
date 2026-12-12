@@ -56,9 +56,9 @@ Next.js routes:
 | POST | `/api/arena/random` | sampled round `{category?: any\|<bank id>, n?: 2-4, profileId?: id\|random, trial?, repeatOf?, duel?: {models: [a, b]}}` — `duel` compares two checkpoints on one line/instruction/seed |
 | GET | `/api/arena/bank` | line-bank categories |
 | GET/POST | `/api/arena/votes` | votes; POST `{roundId, winnerId|null, ratings, notes}` |
-| GET | `/api/arena/stats?model=` | per-instruct W/L/T, win rate, Elo, avg ratings; one backend model at a time (default newest), `all` pools |
+| GET | `/api/arena/stats?model=` | per-instruct W/L/T, win rate, Elo, avg ratings; one backend model at a time (default: the loaded one), `all` pools |
 | GET | `/api/arena/export` | `preference-pairs.jsonl` (`?format=json` for an array) |
-| GET | `/api/arena/export/digital-human` | per-profile prompt path, transcript, top instructs |
+| GET | `/api/arena/export/digital-human?model=` | per-profile prompt path, transcript, top instructs of one model (default: the loaded one, or the newest with votes), `all` pools |
 | GET/POST/DELETE | `/api/corpus/{prompts,takes,takes/[id],stats,export}` | §1 corpus: `prompts?profileId=` (emotion script first, then ARCTIC), QC'd takes under `datasets/<speaker>/` carrying `profileId` (an accepted take rebuilds the profile's prompt), readiness, LJSpeech export |
 | POST | `/api/arena/metrics` | backfill WER / CAM++ similarity on candidates |
 | GET | `/api/report` | Markdown report (BT ± CI per model, reliability) |

@@ -29,8 +29,29 @@ export class RoundGenerationError extends Error {
   }
 }
 
+// One round at a time: the GPU runs one synthesis anyway, and a duel switches the backend's
+// model, so a round generated alongside it would get candidates from either model. The chain
+// is on globalThis so every route bundle shares it.
+const shared = globalThis as typeof globalThis & { __arenaRoundChain?: Promise<unknown> };
+
+function serialised<T>(fn: () => Promise<T>): Promise<T> {
+  const run = (shared.__arenaRoundChain ?? Promise.resolve()).then(fn, fn);
+  shared.__arenaRoundChain = run.catch(() => undefined);
+  return run;
+}
+
 /** Generate one candidate per variant (sequentially, one GPU), shuffle, label blind, persist. */
-export async function createRound(
+export function createRound(
+  profile: VoiceProfile,
+  text: string,
+  variants: ArenaVariant[],
+  extra: Pick<ArenaRound, "category" | "sampled" | "trial" | "repeatOf" | "models" | "model"> = {},
+  premade: PremadeCandidate[] = []
+): Promise<ArenaRound> {
+  return serialised(() => generateRound(profile, text, variants, extra, premade));
+}
+
+async function generateRound(
   profile: VoiceProfile,
   text: string,
   variants: ArenaVariant[],
@@ -44,6 +65,8 @@ export async function createRound(
   // backend as it found it, and only switch when the variant asks for something else.
   const wantsSwitch = variants.some((v) => v.model);
   const startModel = wantsSwitch ? ((await backendHealth())?.model as string | undefined) ?? null : null;
+  // Without knowing what is loaded, the backend could not be put back afterwards.
+  if (wantsSwitch && !startModel) throw new RoundGenerationError("The backend is not answering; cannot switch models for a duel.", []);
   let current = startModel;
   try {
     for (const p of premade) {
@@ -111,6 +134,11 @@ export async function createRound(
     if (wantsSwitch && startModel && current !== startModel) {
       await selectModel(startModel).catch(() => undefined);
     }
+  }
+  // A round compares instructions on one model, unless it is a duel by design.
+  const synthModels = new Set(made.filter((c) => !c.isRecording).map((c) => c.model));
+  if (!wantsSwitch && synthModels.size > 1) {
+    throw new RoundGenerationError(`The backend model changed during the round (${[...synthModels].join(", ")}).`, made);
   }
   const candidates: ArenaCandidate[] = shuffle(made).map((c, i) => ({ ...c, label: LABELS[i] }));
   const round: ArenaRound = {

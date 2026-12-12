@@ -1,21 +1,22 @@
 import { NextRequest } from "next/server";
 import { getArenaRounds, getArenaVotes } from "@/lib/storage";
 import { computeInstructStats } from "@/lib/arena";
+import { activeArenaModel } from "@/lib/arena-model";
 import { fitBradleyTerry, raterReliability, modelDuels } from "@/lib/arena-stats";
 
 export const dynamic = "force-dynamic";
 
 /**
  * Per-instruct statistics. Rounds from different backend models are never mixed:
- * ?model=<id> selects one (default: the model of the most recent round); ?model=all pools them.
+ * ?model=<id> selects one (default: the model loaded in the backend); ?model=all pools them.
  */
 export async function GET(request: NextRequest) {
   const [allRounds, allVotes] = await Promise.all([getArenaRounds(), getArenaVotes()]);
   // "duel" is a pseudo-model: those rounds are reported in `duels`, never as a partition.
   const models = [...new Set(allRounds.map((r) => r.model ?? "unknown"))].filter((m) => m !== "duel");
-  const newest = [...allRounds].filter((r) => r.model !== "duel").sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
   const requested = request.nextUrl.searchParams.get("model");
-  const model = requested && requested !== "" ? requested : newest?.model ?? "all";
+  // Default: the loaded model, the one the history list shows.
+  const model = requested && requested !== "" ? requested : (await activeArenaModel(allRounds)) ?? "all";
 
   const rounds = model === "all" ? allRounds : allRounds.filter((r) => (r.model ?? "unknown") === model);
   const roundIds = new Set(rounds.map((r) => r.id));
