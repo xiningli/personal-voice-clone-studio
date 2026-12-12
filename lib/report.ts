@@ -21,7 +21,7 @@ function btTable(entries: BradleyTerryEntry[]): string {
   const rows = entries
     .map(
       (e, i) =>
-        `| ${i + 1} | ${e.instruct ? esc(e.instruct) : "_(pure clone)_"} | ${fmt(e.score, 3)} | [${fmt(e.ci95[0], 2)}, ${fmt(e.ci95[1], 2)}] | ${e.wins} | ${e.losses} | ${e.rounds} | ${fmt(e.avgNaturalness)} | ${fmt(e.avgEmotion)} | ${fmt(e.avgSimilarity)} | ${fmt(e.avgWer)} | ${fmt(e.avgSpeakerSimilarity, 3)} |`
+        `| ${i + 1} | ${e.instruct ? esc(e.instruct) : "_(pure clone)_"} | ${fmt(e.score, 3)} | ${e.wins + e.losses === 0 ? "–" : `[${fmt(e.ci95[0], 2)}, ${fmt(e.ci95[1], 2)}]`} | ${e.wins} | ${e.losses} | ${e.rounds} | ${fmt(e.avgNaturalness)} | ${fmt(e.avgEmotion)} | ${fmt(e.avgSimilarity)} | ${fmt(e.avgWer)} | ${fmt(e.avgSpeakerSimilarity, 3)} |`
     )
     .join("\n");
   return head + rows + "\n";
@@ -29,7 +29,8 @@ function btTable(entries: BradleyTerryEntry[]): string {
 
 /** §2 as Markdown: one BT table per backend model, reliability, objective-metric summary. */
 export function evaluationSection(rounds: ArenaRound[], votes: ArenaVote[], bootstrap = 1000): string {
-  const models = [...new Set(rounds.map((r) => r.model ?? "unknown"))].sort();
+  // "duel" rounds compare checkpoints and are not a model of their own.
+  const models = [...new Set(rounds.map((r) => r.model ?? "unknown"))].filter((m) => m !== "duel").sort();
   const lines: string[] = [];
   lines.push("## Subjective evaluation\n");
   lines.push(
@@ -54,16 +55,14 @@ export function evaluationSection(rounds: ArenaRound[], votes: ArenaVote[], boot
         `(${rel.repeatTrials} repeat trials); anchor accuracy ${rel.anchorAccuracy === null ? "–" : `${Math.round(rel.anchorAccuracy * 100)}%`} ` +
         `(${rel.anchorTrials} anchor trials).\n`
     );
-    const wer = mr.flatMap((r) => r.candidates.map((c) => c.metrics?.wer)).filter((x): x is number => typeof x === "number");
-    const ss = mr
-      .flatMap((r) => r.candidates.map((c) => c.metrics?.speakerSimilarity))
-      .filter((x): x is number => typeof x === "number");
-    const tail = mr
-      .flatMap((r) => r.candidates.map((c) => c.metrics?.reverbTailDb))
-      .filter((x): x is number => typeof x === "number");
+    // Metrics of what the model synthesized: anchor rounds' real recordings are left out.
+    const synth = mr.flatMap((r) => r.candidates.filter((c) => !c.isRecording));
+    const wer = synth.map((c) => c.metrics?.wer).filter((x): x is number => typeof x === "number");
+    const ss = synth.map((c) => c.metrics?.speakerSimilarity).filter((x): x is number => typeof x === "number");
+    const tail = synth.map((c) => c.metrics?.reverbTailDb).filter((x): x is number => typeof x === "number");
     const mean = (a: number[]) => (a.length ? a.reduce((s, v) => s + v, 0) / a.length : null);
     lines.push(
-      `Objective metrics over ${mr.reduce((n, r) => n + r.candidates.length, 0)} candidates: ` +
+      `Objective metrics over ${synth.length} synthesized candidates: ` +
         `mean WER ${fmt(mean(wer), 3)} (n=${wer.length}), mean CAM++ speaker similarity ${fmt(mean(ss), 3)} (n=${ss.length}), ` +
         `mean reverb tail ${fmt(mean(tail), 1)} dB (n=${tail.length}).\n`
     );

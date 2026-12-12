@@ -24,8 +24,11 @@ interface Health {
 export default function Sidebar() {
   const pathname = usePathname();
   const [health, setHealth] = useState<Health | null>(null);
+  // The gate's own pages show no sidebar, and a visitor there has no pass for the API yet.
+  const gatePage = /^\/(verify|approve)(\/|$)/.test(pathname);
 
   useEffect(() => {
+    if (gatePage) return;
     let cancelled = false;
     async function poll() {
       try {
@@ -42,7 +45,7 @@ export default function Sidebar() {
       cancelled = true;
       clearInterval(t);
     };
-  }, []);
+  }, [gatePage]);
 
   let dot = "bg-gray-500";
   let status = "checking backend...";
@@ -61,7 +64,7 @@ export default function Sidebar() {
 
   // The visitor gate's two screens stand alone: a waiting visitor has no studio to navigate yet,
   // and the owner's /approve page is used on a phone, where the sidebar would take the screen.
-  if (/^\/(verify|approve)(\/|$)/.test(pathname)) return null;
+  if (gatePage) return null;
   return (
     <aside className="w-64 bg-gray-900 text-gray-100 flex flex-col min-h-screen">
       <div className="p-5 border-b border-gray-700">

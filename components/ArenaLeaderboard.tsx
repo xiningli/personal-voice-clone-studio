@@ -117,7 +117,9 @@ export default function ArenaLeaderboard({ refreshKey }: { refreshKey: number })
             </thead>
             <tbody>
               {data?.bt?.map((e, i) => {
-                const wide = e.ci95[1] - e.ci95[0] > 2;
+                // No decided match: the score is the prior (0) and the interval says nothing.
+                const undecided = e.wins + e.losses === 0;
+                const wide = undecided || e.ci95[1] - e.ci95[0] > 2;
                 return (
                   <tr key={e.instruct || "__neutral__"} className="border-t border-gray-100">
                     <td className="px-3 py-2 text-gray-400 tabular-nums">{i + 1}</td>
@@ -131,8 +133,14 @@ export default function ArenaLeaderboard({ refreshKey }: { refreshKey: number })
                         </span>
                       )}
                     </td>
-                    <td className={`px-3 py-2 text-right tabular-nums ${wide ? "text-gray-400" : "font-semibold"}`} title={wide ? "Wide interval: too few decided rounds to separate this instruction" : undefined}>
-                      {fmt(e.score, 2)} <span className="text-xs text-gray-400">[{fmt(e.ci95[0], 1)}, {fmt(e.ci95[1], 1)}]</span>
+                    <td className={`px-3 py-2 text-right tabular-nums ${wide ? "text-gray-400" : "font-semibold"}`} title={undecided ? "No decided round yet: nothing to rank this instruction on" : wide ? "Wide interval: too few decided rounds to separate this instruction" : undefined}>
+                      {undecided ? (
+                        <span className="text-xs">no decided votes</span>
+                      ) : (
+                        <>
+                          {fmt(e.score, 2)} <span className="text-xs text-gray-400">[{fmt(e.ci95[0], 1)}, {fmt(e.ci95[1], 1)}]</span>
+                        </>
+                      )}
                     </td>
                     <td className="px-3 py-2 text-right tabular-nums">{e.wins} / {e.losses}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{e.rounds}</td>

@@ -1,5 +1,6 @@
 import fs from "fs/promises";
 import path from "path";
+import { randomUUID } from "crypto";
 import type { VoiceProfile, ArenaRound, ArenaVote, VoiceStylePreset } from "./types";
 
 const ROOT = process.cwd();
@@ -19,18 +20,39 @@ async function ensureDirs() {
   await fs.mkdir(ARENA_DIR, { recursive: true });
 }
 
+/**
+ * Read a JSON store. Only a missing file means "empty": a file that does not parse throws,
+ * so a read-modify-write can never turn a damaged (or half-written) store into [] and save
+ * that over it.
+ */
 async function readJson<T>(filePath: string, fallback: T): Promise<T> {
+  let data: string;
   try {
-    const data = await fs.readFile(filePath, "utf-8");
-    return JSON.parse(data) as T;
-  } catch {
-    return fallback;
+    data = await fs.readFile(filePath, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return fallback;
+    throw err;
   }
+  return JSON.parse(data) as T;
 }
 
+/** Write through a temporary file and rename it, so readers never see a half-written store. */
 async function writeJson<T>(filePath: string, data: T): Promise<void> {
   await ensureDirs();
-  await fs.writeFile(filePath, JSON.stringify(data, null, 2), "utf-8");
+  const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(data, null, 2), "utf-8");
+  await fs.rename(tmp, filePath);
+}
+
+// Every read-modify-write of the stores runs on one promise chain, so two requests finishing
+// together (two tabs, a visitor, the metrics backfill) cannot drop each other's change. The
+// chain lives on globalThis so route bundles that each load this module still share it.
+const shared = globalThis as typeof globalThis & { __studioStoreChain?: Promise<unknown> };
+
+function locked<T>(fn: () => Promise<T>): Promise<T> {
+  const run = (shared.__studioStoreChain ?? Promise.resolve()).then(fn, fn);
+  shared.__studioStoreChain = run.catch(() => undefined);
+  return run;
 }
 
 /** Map a public URL path like /audio/uploads/x.wav to its absolute path on disk. */
@@ -69,23 +91,38 @@ export async function getProfile(id: string): Promise<VoiceProfile | null> {
   return profiles.find((p) => p.id === id) ?? null;
 }
 
-export async function saveProfile(profile: VoiceProfile): Promise<void> {
-  const profiles = await getProfiles();
-  const idx = profiles.findIndex((p) => p.id === profile.id);
-  if (idx >= 0) {
-    profiles[idx] = profile;
-  } else {
+export async function createProfile(profile: VoiceProfile): Promise<void> {
+  await locked(async () => {
+    const profiles = await getProfiles();
+    if (profiles.some((p) => p.id === profile.id)) throw new Error(`profile ${profile.id} already exists`);
     profiles.push(profile);
-  }
-  await writeJson(PROFILES_FILE, profiles);
+    await writeJson(PROFILES_FILE, profiles);
+  });
+}
+
+/**
+ * Apply a change to the stored profile, read inside the lock, and return the result. A
+ * profile deleted meanwhile (e.g. while a take was in QC) stays deleted: null is returned.
+ */
+export async function updateProfile(id: string, patch: Partial<Omit<VoiceProfile, "id">>): Promise<VoiceProfile | null> {
+  return locked(async () => {
+    const profiles = await getProfiles();
+    const idx = profiles.findIndex((p) => p.id === id);
+    if (idx < 0) return null;
+    profiles[idx] = { ...profiles[idx], ...patch, id };
+    await writeJson(PROFILES_FILE, profiles);
+    return profiles[idx];
+  });
 }
 
 export async function deleteProfile(id: string): Promise<boolean> {
-  const profiles = await getProfiles();
-  const filtered = profiles.filter((p) => p.id !== id);
-  if (filtered.length === profiles.length) return false;
-  await writeJson(PROFILES_FILE, filtered);
-  return true;
+  return locked(async () => {
+    const profiles = await getProfiles();
+    const filtered = profiles.filter((p) => p.id !== id);
+    if (filtered.length === profiles.length) return false;
+    await writeJson(PROFILES_FILE, filtered);
+    return true;
+  });
 }
 
 // Style presets (read-only from styles/voice-presets.json)
@@ -106,29 +143,48 @@ export async function getArenaRound(id: string): Promise<ArenaRound | null> {
 }
 
 export async function saveArenaRound(round: ArenaRound): Promise<void> {
-  const rounds = await getArenaRounds();
-  const idx = rounds.findIndex((r) => r.id === round.id);
-  if (idx >= 0) rounds[idx] = round;
-  else rounds.push(round);
-  await writeJson(ARENA_ROUNDS_FILE, rounds);
+  await locked(async () => {
+    const rounds = await getArenaRounds();
+    const idx = rounds.findIndex((r) => r.id === round.id);
+    if (idx >= 0) rounds[idx] = round;
+    else rounds.push(round);
+    await writeJson(ARENA_ROUNDS_FILE, rounds);
+  });
 }
 
+async function readVotes(): Promise<ArenaVote[]> {
+  let text: string;
+  try {
+    text = await fs.readFile(ARENA_VOTES_FILE, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw err;
+  }
+  return text
+    .split("\n")
+    .filter((line) => line.trim())
+    .map((line) => JSON.parse(line) as ArenaVote);
+}
+
+/**
+ * Votes, one per round: the first vote on a round is the vote. A second one (two tabs, or
+ * from before the server refused them) is ignored, so every consumer (Elo, BT, pairs,
+ * reliability, the UI) counts the same votes.
+ */
 export async function getArenaVotes(): Promise<ArenaVote[]> {
   await ensureDirs();
-  try {
-    const text = await fs.readFile(ARENA_VOTES_FILE, "utf-8");
-    return text
-      .split("\n")
-      .filter((line) => line.trim())
-      .map((line) => JSON.parse(line) as ArenaVote);
-  } catch {
-    return [];
-  }
+  const seen = new Set<string>();
+  return (await readVotes()).filter((v) => !seen.has(v.roundId) && !!seen.add(v.roundId));
 }
 
-export async function appendArenaVote(vote: ArenaVote): Promise<void> {
+/** Append a vote unless its round already has one; returns whether it was stored. */
+export async function appendArenaVote(vote: ArenaVote): Promise<boolean> {
   await ensureDirs();
-  await fs.appendFile(ARENA_VOTES_FILE, JSON.stringify(vote) + "\n", "utf-8");
+  return locked(async () => {
+    if ((await readVotes()).some((v) => v.roundId === vote.roundId)) return false;
+    await fs.appendFile(ARENA_VOTES_FILE, JSON.stringify(vote) + "\n", "utf-8");
+    return true;
+  });
 }
 
 // File operations

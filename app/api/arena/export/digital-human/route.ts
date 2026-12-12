@@ -1,15 +1,20 @@
 import { getArenaRounds, getArenaVotes, getProfiles } from "@/lib/storage";
+import { NextRequest } from "next/server";
 import { computeInstructStats } from "@/lib/arena";
+import { activeArenaModel } from "@/lib/arena-model";
 
 export const dynamic = "force-dynamic";
 
 /**
  * Hand-off for a downstream digital human. Its backend's POST /voice accepts an
  * optional `instruct` string next to `text`; the winning instructs below are what to
- * put there per voice profile, ranked by the owner's own Arena votes.
+ * put there per voice profile, ranked by the owner's own Arena votes on one model (rounds
+ * from different models are never mixed): ?model=<id>, default the loaded one.
  */
-export async function GET() {
-  const [profiles, rounds, votes] = await Promise.all([getProfiles(), getArenaRounds(), getArenaVotes()]);
+export async function GET(request: NextRequest) {
+  const [profiles, allRounds, votes] = await Promise.all([getProfiles(), getArenaRounds(), getArenaVotes()]);
+  const model = request.nextUrl.searchParams.get("model") || (await activeArenaModel(allRounds)) || "unknown";
+  const rounds = allRounds.filter((r) => (r.model ?? "unknown") === model);
 
   const result = profiles.map((profile) => {
     const own = rounds.filter((r) => r.profileId === profile.id);
@@ -37,5 +42,5 @@ export async function GET() {
     };
   });
 
-  return Response.json({ generatedAt: new Date().toISOString(), profiles: result });
+  return Response.json({ generatedAt: new Date().toISOString(), model, profiles: result });
 }

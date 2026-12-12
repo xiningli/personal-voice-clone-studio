@@ -1,7 +1,8 @@
 import { NextRequest } from "next/server";
 import { v4 as uuid } from "uuid";
-import { getProfiles, saveProfile } from "@/lib/storage";
-import { getTakes, DEFAULT_SPEAKER, rebuildProfilePrompt, takeBelongs } from "@/lib/corpus";
+import { createProfile, getProfiles } from "@/lib/storage";
+import { refreshProfilePrompt } from "@/lib/profile-prompt";
+import { getTakes, DEFAULT_SPEAKER, takeBelongs } from "@/lib/corpus";
 import { EMOTIONS } from "@/lib/reading-scripts";
 import { ingestTake } from "@/lib/take-ingest";
 import type { VoiceProfile, VoiceProfileSummary, Language } from "@/lib/types";
@@ -82,9 +83,8 @@ export async function POST(request: NextRequest) {
       file: upload.file, promptId: `upload-${Date.now()}`, text: upload.transcript, emotion, language,
       sessionId: "upload", profileId: existing.id,
     });
-    Object.assign(existing, await rebuildProfilePrompt(existing), { updatedAt: new Date().toISOString() });
-    await saveProfile(existing);
-    return Response.json({ ...existing, existing: true, take }, { status: 200 });
+    const updated = (await refreshProfilePrompt(existing)) ?? existing;
+    return Response.json({ ...updated, existing: true, take }, { status: 200 });
   }
 
   const now = new Date().toISOString();
@@ -100,7 +100,7 @@ export async function POST(request: NextRequest) {
     createdAt: now,
     updatedAt: now,
   };
-  await saveProfile(profile);
+  await createProfile(profile);
 
   if (!upload) return Response.json(profile, { status: 201 });
 
@@ -114,11 +114,8 @@ export async function POST(request: NextRequest) {
       sessionId: "upload",
       profileId: profile.id,
     });
-    if (take.verdict === "accept") {
-      Object.assign(profile, await rebuildProfilePrompt(profile), { updatedAt: new Date().toISOString() });
-      await saveProfile(profile);
-    }
-    return Response.json({ ...profile, take }, { status: 201 });
+    const saved = take.verdict === "accept" ? await refreshProfilePrompt(profile) : profile;
+    return Response.json({ ...(saved ?? profile), take }, { status: 201 });
   } catch (err) {
     return Response.json({ ...profile, error: err instanceof Error ? err.message : "QC failed" }, { status: 502 });
   }

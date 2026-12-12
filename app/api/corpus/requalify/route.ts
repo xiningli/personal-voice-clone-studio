@@ -1,7 +1,8 @@
 import { NextRequest } from "next/server";
 import path from "path";
-import { getTakes, updateTake, wavPath, rebuildProfilePrompt, DEFAULT_SPEAKER, assertSafeId, takeBelongs } from "@/lib/corpus";
-import { getProfiles, getProfile, saveProfile } from "@/lib/storage";
+import { getTakes, updateTake, wavPath, DEFAULT_SPEAKER, assertSafeId, takeBelongs } from "@/lib/corpus";
+import { getProfiles, getProfile } from "@/lib/storage";
+import { refreshProfilePrompt } from "@/lib/profile-prompt";
 import { qcTake } from "@/lib/qc-client";
 import type { Take } from "@/lib/types";
 
@@ -57,8 +58,7 @@ export async function POST(request: NextRequest) {
   const profiles = await getProfiles();
   for (const p of profiles) {
     if (!touched.has(p.id) && !takes.some((t) => takeBelongs(t, p))) continue;
-    const derived = await rebuildProfilePrompt(p, speakerId);
-    await saveProfile({ ...p, ...derived, updatedAt: new Date().toISOString() });
+    await refreshProfilePrompt(p, speakerId);
   }
   const all = await getTakes(speakerId);
   return Response.json({

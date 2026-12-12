@@ -36,6 +36,14 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: "variants must be 2-6 entries of {instruct, speed, seed?}" }, { status: 400 });
   }
 
+  // Manual rounds compare instructions on the loaded model: pinning models per variant is
+  // what duels are for, and a manual round mixing models would enter the ranking confounded.
+  const instructVariants: ArenaVariant[] = (variants as ArenaVariant[]).map((v) => ({
+    instruct: v.instruct,
+    speed: v.speed,
+    seed: v.seed,
+    presetId: v.presetId,
+  }));
   const profile = await getProfile(profileId);
   if (!profile) {
     return Response.json({ error: "Voice profile not found" }, { status: 404 });
@@ -48,7 +56,7 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const round = await createRound(profile, text, variants);
+    const round = await createRound(profile, text, instructVariants);
     return Response.json(round, { status: 201 });
   } catch (err) {
     if (err instanceof RoundGenerationError) {
