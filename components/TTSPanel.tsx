@@ -167,6 +167,7 @@ export default function TTSPanel({ script, onAudioGenerated }: TTSPanelProps) {
       setError(err instanceof Error ? err.message : "Generation failed");
     } finally {
       setGenerating(false);
+      refreshHealth(); // generating loads the model
     }
   }
 
@@ -235,7 +236,7 @@ export default function TTSPanel({ script, onAudioGenerated }: TTSPanelProps) {
 
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">
-            Speed / 语速: {speed.toFixed(2)}x
+            Speed: {speed.toFixed(2)}x
           </label>
           <input
             type="range"
@@ -270,7 +271,7 @@ export default function TTSPanel({ script, onAudioGenerated }: TTSPanelProps) {
 
       <div>
         <label className="block text-sm font-medium text-gray-700 mb-2">
-          Style Preset / 预设
+          Style Preset
         </label>
         <div className="flex flex-wrap gap-2">
           {presets.map((p) => (
@@ -296,7 +297,7 @@ export default function TTSPanel({ script, onAudioGenerated }: TTSPanelProps) {
 
       <div>
         <label className="block text-sm font-medium text-gray-700 mb-1">
-          Instruct / 语气语调
+          Instruct
         </label>
         <input
           type="text"
@@ -305,7 +306,7 @@ export default function TTSPanel({ script, onAudioGenerated }: TTSPanelProps) {
             setInstruct(e.target.value);
             setSelectedPresetId("");
           }}
-          placeholder="e.g. 用温暖亲切的语气说 / Speak warmly and slowly"
+          placeholder="e.g. Speak warmly and slowly"
           className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
         />
         <p className="text-xs text-gray-400 mt-1">
@@ -347,7 +348,7 @@ export default function TTSPanel({ script, onAudioGenerated }: TTSPanelProps) {
 
       <div>
         <div className="flex items-center justify-between mb-1">
-          <label className="block text-sm font-medium text-gray-700">Script Text / 文本</label>
+          <label className="block text-sm font-medium text-gray-700">Script Text</label>
           <button
             type="button"
             onClick={sampleLine}

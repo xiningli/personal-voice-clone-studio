@@ -49,6 +49,7 @@ The studio implements a fixed protocol, written up in [docs/protocol.md](docs/pr
   per-track note on each side, and a digital-human export with the top instructions per
   profile. A manual editor for hand-written variants is folded away underneath.
 - **Train** — start SFT / DPO jobs, watch logs, register checkpoints, hot-swap the backend.
+- **Visitor gate** (optional, `VISITOR_GATE=on`) — a visitor waits on `/verify` with a code while the owner approves them from a Telegram message sent by Grafana Alerting; see [docs/visitor-gate.md](docs/visitor-gate.md).
 - **Export** — package a checkpoint with its reference clips and this backend as a standalone voice service, push it to a server over SSH, run it there (systemd unit included) so other machines synthesize without this GPU.
 
 ## Modes

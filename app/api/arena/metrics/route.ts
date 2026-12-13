@@ -1,4 +1,5 @@
-import { getArenaRounds, saveArenaRound, getProfile, publicPathToAbs } from "@/lib/storage";
+import { getArenaRounds, updateArenaRound, getProfile, publicPathToAbs } from "@/lib/storage";
+import type { CandidateMetrics } from "@/lib/types";
 import { computeMetrics } from "@/lib/tts-client";
 
 export const maxDuration = 600;
@@ -15,7 +16,7 @@ export async function POST(request: Request) {
   let skipped = 0;
   for (const round of rounds) {
     const profile = await getProfile(round.profileId);
-    let dirty = false;
+    const fresh = new Map<string, CandidateMetrics>();
     for (const c of round.candidates) {
       const missing = !c.metrics || (c.metrics.wer === null && c.metrics.speakerSimilarity === null && c.metrics.reverbTailDb === null);
       if (!body.force && !missing) {
@@ -30,14 +31,19 @@ export async function POST(request: Request) {
       });
       const got = metrics.wer !== null || metrics.speakerSimilarity !== null || metrics.reverbTailDb !== null;
       if (got) {
-        c.metrics = metrics;
-        dirty = true;
+        fresh.set(c.id, metrics);
         updated += 1;
       } else {
         skipped += 1;
       }
     }
-    if (dirty) await saveArenaRound(round);
+    // Merge only the metrics into the round as stored now: this loop can run for minutes.
+    if (fresh.size) {
+      await updateArenaRound(round.id, (r) => ({
+        ...r,
+        candidates: r.candidates.map((c) => (fresh.has(c.id) ? { ...c, metrics: fresh.get(c.id) } : c)),
+      }));
+    }
   }
   return Response.json({ updated, skipped, rounds: rounds.length });
 }

@@ -20,6 +20,12 @@ const nextConfig: NextConfig = {
   // this project's own directory removes the ambiguity.
   turbopack: { root: __dirname },
   outputFileTracingRoot: path.join(__dirname),
+  // Audio under public/audio is personal (the owner's voice and what is cloned from it): the
+  // static handler would mark it "public", so shared caches are told to keep out. Files
+  // written after `next start` go through app/audio/[...path]/route.ts, which sends the same.
+  async headers() {
+    return [{ source: "/audio/:path*", headers: [{ key: "Cache-Control", value: "private, no-cache" }] }];
+  },
   /* config options here */
 };
 

@@ -58,6 +58,8 @@ export async function POST(request: NextRequest) {
     notes: typeof notes === "string" ? notes.trim() : "",
     candidateNotes: cleanNotes,
   };
-  await appendArenaVote(vote);
+  if (!(await appendArenaVote(vote))) {
+    return Response.json({ error: "This round already has a vote." }, { status: 409 });
+  }
   return Response.json(vote, { status: 201 });
 }

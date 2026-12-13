@@ -203,8 +203,17 @@ function RoundVoting({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ roundId: round.id, winnerId, ratings: complete, notes, candidateNotes }),
       });
+      if (res.status === 409) {
+        // Voted already (another tab): show that vote instead of offering a second one.
+        const all = (await (await fetch("/api/arena/votes", { cache: "no-store" })).json()) as ArenaVote[];
+        const existing = all.find((v) => v.roundId === round.id);
+        if (existing) {
+          onVoted(existing);
+          return;
+        }
+      }
       if (!res.ok) {
-        const err = await res.json();
+        const err = await res.json().catch(() => ({}));
         throw new Error(err.error || "Vote failed");
       }
       onVoted((await res.json()) as ArenaVote);
@@ -484,6 +493,7 @@ export default function ArenaPanel() {
       setError(err instanceof Error ? err.message : "Generation failed");
     } finally {
       setGenerating(false);
+      refreshHealth(); // generating loads the model: the chip would still say "not loaded"
     }
   }
 
@@ -510,6 +520,7 @@ export default function ArenaPanel() {
       setError(err instanceof Error ? err.message : "Sampling failed");
     } finally {
       setGenerating(false);
+      refreshHealth();
     }
   }
 
@@ -756,7 +767,7 @@ export default function ArenaPanel() {
                     <option value="">Add from preset…</option>
                     {presets.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.name}{p.language === "zh" ? " · 中文" : ""}
+                        {p.name}{p.language === "zh" ? " · Chinese" : ""}
                       </option>
                     ))}
                   </select>

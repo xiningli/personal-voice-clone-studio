@@ -7,15 +7,18 @@
     "dev:http": "next dev --port 3010 --hostname 0.0.0.0",
     "build": "next build",
     "start": "next start --port 3010",
+    "start:demo": "next start --port 3011 --hostname 127.0.0.1",
     "lint": "eslint"
   },
   "dependencies": {
+    "katex": "^0.16.47",
     "next": "16.2.3",
     "react": "19.2.4",
     "react-dom": "19.2.4",
     "uuid": "^13.0.0"
   },
   "devDependencies": {
+    "@types/katex": "^0.16.8",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
@@ -23,6 +26,7 @@
     "autoprefixer": "^10",
     "eslint": "^9",
     "eslint-config-next": "16.2.3",
+    "js-yaml": "^4.3.3",
     "postcss": "^8",
     "tailwindcss": "^3",
     "typescript": "^5"

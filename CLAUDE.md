@@ -56,14 +56,16 @@ Next.js routes:
 | POST | `/api/arena/random` | sampled round `{category?: any\|<bank id>, n?: 2-4, profileId?: id\|random, trial?, repeatOf?, duel?: {models: [a, b]}}` — `duel` compares two checkpoints on one line/instruction/seed |
 | GET | `/api/arena/bank` | line-bank categories |
 | GET/POST | `/api/arena/votes` | votes; POST `{roundId, winnerId|null, ratings, notes}` |
-| GET | `/api/arena/stats?model=` | per-instruct W/L/T, win rate, Elo, avg ratings; one backend model at a time (default newest), `all` pools |
+| GET | `/api/arena/stats?model=` | per-instruct W/L/T, win rate, Elo, avg ratings; one backend model at a time (default: the loaded one), `all` pools |
 | GET | `/api/arena/export` | `preference-pairs.jsonl` (`?format=json` for an array) |
-| GET | `/api/arena/export/digital-human` | per-profile prompt path, transcript, top instructs |
+| GET | `/api/arena/export/digital-human?model=` | per-profile prompt path, transcript, top instructs of one model (default: the loaded one, or the newest with votes), `all` pools |
 | GET/POST/DELETE | `/api/corpus/{prompts,takes,takes/[id],stats,export}` | §1 corpus: `prompts?profileId=` (emotion script first, then ARCTIC), QC'd takes under `datasets/<speaker>/` carrying `profileId` (an accepted take rebuilds the profile's prompt), readiness, LJSpeech export |
 | POST | `/api/arena/metrics` | backfill WER / CAM++ similarity on candidates |
 | GET | `/api/report` | Markdown report (BT ± CI per model, reliability) |
 | * | `/api/train/{sft,dpo,jobs,jobs/[id],jobs/[id]/cancel}`, `/api/models`, `/api/models/select` | §3 training jobs and checkpoint switching |
 | GET/POST | `/api/export`, `/api/export/jobs/[id]` | §5 export bundles and jobs |
+| POST / GET / GET | `/api/visitor/{session,status,grant?t=}` | visitor gate (off unless `VISITOR_GATE=on`): request a code, poll for approval (sets the pass cookie), signed approve/deny/owner link — `docs/visitor-gate.md` |
+| GET/POST | `/api/visitor/approve` | owner pass only: waiting count / `{code, action?: "deny"}` approves the visitor who read out that code (page `/approve`) |
 
 Backend feature modules (mounted by server.py): `backend/qc.py` (`POST /v1/qc`), `backend/metrics.py`
 (`POST /v1/metrics`), `backend/train.py` (`/v1/train/*`, `/v1/models`, `/v1/models/select`).
@@ -94,6 +96,8 @@ POST `/api/arena/votes`. Same seed across variants isolates the effect of the in
 - `data/voice-profiles.json` — profiles; `promptAudioPath` + `promptText` are what the model clones from
 - `data/arena-rounds.json`, `data/arena-votes.jsonl` — preference data
 - `public/audio/uploads/` (sources + prepared prompts), `generated/`, `arena/`
+- `data/visitor-sessions.json` — visitor-gate requests (visitor metadata; kept 7 days after settling)
+- `ONCALL_WEBHOOK_URL` (env, optional) — Grafana OnCall webhook that pages the owner for each visitor request; `scripts/oncall-visitor-gate.mjs` creates it
 
 Reference audio and everything synthesized from it are personal. Never commit, upload or
 log them.

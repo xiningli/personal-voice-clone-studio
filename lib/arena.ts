@@ -82,22 +82,32 @@ export function computeInstructStats(rounds: ArenaRound[], votes: ArenaVote[]): 
     return acc;
   };
 
+  // A real recording (anchor rounds) is not an instruction, and a duel compares two models on
+  // one instruction: neither says anything about which instruction is better.
+  const synth = (round: ArenaRound) => round.candidates.filter((c) => !c.isRecording);
+  const ranked = (round: ArenaRound) => round.trial !== "duel" && round.model !== "duel";
+
   for (const round of rounds) {
-    for (const c of round.candidates) get(c.instruct, c.presetId).rounds.add(round.id);
+    if (!ranked(round)) continue;
+    for (const c of synth(round)) get(c.instruct, c.presetId).rounds.add(round.id);
   }
 
   for (const vote of [...votes].sort(byCreatedAt)) {
     const round = roundsById.get(vote.roundId);
-    if (!round) continue;
-    for (const c of round.candidates) pushRating(get(c.instruct, c.presetId), vote.ratings[c.id]);
+    if (!round || !ranked(round)) continue;
+    const candidates = synth(round);
+    for (const c of candidates) pushRating(get(c.instruct, c.presetId), vote.ratings[c.id]);
 
-    const winner = vote.winnerId ? round.candidates.find((c) => c.id === vote.winnerId) : undefined;
+    // A recording picked as winner: no instruction won, and the synthesized ones lost only to
+    // the real voice, which ranks nothing among them.
+    if (vote.winnerId && round.candidates.find((c) => c.id === vote.winnerId)?.isRecording) continue;
+    const winner = vote.winnerId ? candidates.find((c) => c.id === vote.winnerId) : undefined;
     if (!winner) {
       // No preference: every pair is a tie.
-      for (let i = 0; i < round.candidates.length; i++) {
-        for (let j = i + 1; j < round.candidates.length; j++) {
-          const a = get(round.candidates[i].instruct);
-          const b = get(round.candidates[j].instruct);
+      for (let i = 0; i < candidates.length; i++) {
+        for (let j = i + 1; j < candidates.length; j++) {
+          const a = get(candidates[i].instruct);
+          const b = get(candidates[j].instruct);
           if (a === b) continue;
           a.ties += 1;
           b.ties += 1;
@@ -108,7 +118,7 @@ export function computeInstructStats(rounds: ArenaRound[], votes: ArenaVote[]): 
     }
 
     const w = get(winner.instruct, winner.presetId);
-    for (const c of round.candidates) {
+    for (const c of candidates) {
       if (c.id === winner.id) continue;
       const l = get(c.instruct, c.presetId);
       if (l === w) continue; // same instruct, different seed: not a preference between instructs

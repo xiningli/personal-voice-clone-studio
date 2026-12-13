@@ -51,8 +51,11 @@ function decidedMatches(rounds: ArenaRound[], votes: ArenaVote[], opts: BTOption
 /**
  * Bradley-Terry MLE by the MM (Zermelo) iteration: p_i <- w_i / sum_j n_ij / (p_i + p_j).
  * Returns mean-centred log-strengths. Items with no matches get 0 (undefined strength).
- * A small Laplace prior (0.5 pseudo-win each way against a virtual opponent) keeps the
- * estimate finite when an item has only wins or only losses.
+ * A small Laplace prior (0.5 pseudo-win each way against a virtual opponent of strength 1)
+ * keeps the estimate finite when an item has only wins or only losses. The opponent pins the
+ * scale, so the iteration runs unnormalised (rescaling every step would move it off the
+ * maximum and keep the change from ever falling under the tolerance); the log-strengths are
+ * centred once, at the end.
  */
 export function bradleyTerry(items: string[], matches: Match[], maxIter = 500): Map<string, number> {
   const idx = new Map(items.map((it, i) => [it, i]));
@@ -85,11 +88,11 @@ export function bradleyTerry(items: string[], matches: Match[], maxIter = 500): 
       next[i] = (wins[i] + prior) / denom;
       maxDelta = Math.max(maxDelta, Math.abs(Math.log(next[i]) - Math.log(p[i])));
     }
-    const geo = Math.exp(next.reduce((s, v) => s + Math.log(v), 0) / n);
-    for (let i = 0; i < n; i++) p[i] = next[i] / geo;
+    for (let i = 0; i < n; i++) p[i] = next[i];
     if (maxDelta < 1e-6) break;
   }
-  return new Map(items.map((it, i) => [it, Math.log(p[i])]));
+  const centre = p.reduce((s, v) => s + Math.log(v), 0) / n;
+  return new Map(items.map((it, i) => [it, Math.log(p[i]) - centre]));
 }
 
 function mean(values: number[]): number | null {
@@ -118,7 +121,7 @@ export function fitBradleyTerry(rounds: ArenaRound[], votes: ArenaVote[], opts: 
     for (let b = 0; b < B; b++) {
       const resampled: Match[] = [];
       for (let k = 0; k < matches.length; k++) resampled.push(matches[Math.floor(rng() * matches.length)]);
-      const s = bradleyTerry(items, resampled, 200);
+      const s = bradleyTerry(items, resampled, 500);
       for (const it of items) samples.get(it)!.push(s.get(it) ?? 0);
     }
   }

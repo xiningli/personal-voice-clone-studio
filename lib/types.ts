@@ -368,3 +368,56 @@ export interface ExportJob {
   bytesTotal: number;
   logTail: string[];
 }
+
+// ---- Visitor gate (docs/visitor-gate.md) ----
+
+export type VisitorStatus = "pending" | "approved" | "denied" | "expired";
+
+export interface VisitorMeta {
+  userAgent: string;
+  language: string;
+  host: string;
+  /** Behind Cloudflare: CF-Connecting-IP (country). Otherwise X-Forwarded-For as received, set by `tailscale serve`, unverified otherwise. */
+  forwardedFor: string;
+  /** Tailscale-User-Login, set by `tailscale serve` for a tailnet user. */
+  tailscaleUser: string;
+}
+
+export interface VisitorSession {
+  id: string;
+  code: string;
+  status: VisitorStatus;
+  createdAt: string;
+  expiresAt: string;
+  settledAt?: string;
+  meta: VisitorMeta;
+  /** The settled value (0) has been pushed to Grafana, so the alert can resolve. */
+  reported?: boolean;
+  /** Grafana OnCall page (lib/visitor-oncall.ts): sent while pending, then resolved once settled. */
+  paged?: "firing" | "resolved";
+}
+
+/**
+ * POST /api/visitor/session and GET /api/visitor/status. `none`: no request (status only).
+ * `lapsed`: approved, but the pass was not picked up within the claim window; ask again.
+ */
+export interface VisitorStateResponse {
+  status: VisitorStatus | "none" | "lapsed";
+  code?: string;
+  expiresAt?: string;
+  error?: string;
+}
+
+/** GET/POST /api/visitor/approve: the owner approves a visitor by typing the code they read out. */
+export interface VisitorApproveResponse {
+  /** Whether this browser holds the owner's pass; everything else needs it. */
+  owner: boolean;
+  /** Visitors waiting right now (codes are never listed: the owner types the one read to them). */
+  pending?: number;
+  /** POST: what happened to the typed code. */
+  result?: "approved" | "denied" | "not-found";
+  code?: string;
+  /** POST, on a match: who was let in, for a last look (country, browser). GET ?code=: who is waiting with it. */
+  visitor?: { from: string; userAgent: string; language: string; requestedAt?: string };
+  error?: string;
+}

@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import fs from "fs/promises";
 import path from "path";
 import { getProfile, getProfiles, getPresets, getArenaRounds, getArenaVotes } from "@/lib/storage";
+import { activeArenaModel } from "@/lib/arena-model";
 import { createRound, RoundGenerationError, type PremadeCandidate } from "@/lib/arena-server";
 import { LINE_BANK, pickLine, sampleBalanced } from "@/lib/arena-bank";
 import type { ArenaRound, ArenaVariant, Take, TrialType, VoiceProfile } from "@/lib/types";
@@ -83,15 +84,18 @@ export async function POST(request: NextRequest) {
   for (const r of rounds) for (const c of r.candidates) appearances.set(c.instruct, (appearances.get(c.instruct) ?? 0) + 1);
 
   // Candidates for a repeat: decided, exactly two synthesized candidates, made by the model
-  // currently loaded (the newest round's model is the best proxy we have without a health call).
-  const currentModel = [...rounds].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]?.model;
+  // loaded now (a repeat on another checkpoint would measure the model, not the rater), and
+  // whose profile can still clone.
+  const currentModel = await activeArenaModel(rounds);
   const votedRoundIds = new Set(votes.filter((v) => v.winnerId).map((v) => v.roundId));
+  const prepared = new Set((await getProfiles()).filter((p) => p.promptAudioPath).map((p) => p.id));
   const repeatable = rounds.filter(
     (r) =>
       (r.trial ?? "test") === "test" &&
       r.candidates.length === 2 &&
       r.candidates.every((c) => !c.isRecording) &&
       votedRoundIds.has(r.id) &&
+      prepared.has(r.profileId) &&
       (!currentModel || r.model === currentModel)
   );
 

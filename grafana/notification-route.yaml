@@ -1,0 +1,18 @@
+# Visitor gate routing (docs/visitor-gate.md): alerts labelled gate=arena-visitor go to Telegram,
+# one message per waiting visitor (grouped by code), sent at once.
+#
+# This is a fragment, not a provisioning file, and it lives outside provisioning/ on purpose: a
+# `policies:` provisioning file REPLACES the whole notification policy tree. For self-hosted
+# Grafana, merge `route` into your existing tree by hand. scripts/grafana-visitor-gate.mjs (the
+# Grafana Cloud path) does the merge itself: it replaces only the route with this matcher.
+
+route:
+  receiver: Telegram – arena visitor gate
+  object_matchers:
+    - [gate, "=", arena-visitor]
+  group_by: [alertname, code]
+  group_wait: 0s
+  group_interval: 1m
+  # The request expires after 15 minutes, so at most one reminder.
+  repeat_interval: 10m
+  continue: false
