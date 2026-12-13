@@ -255,6 +255,51 @@ def normalizes(frontend, text: str) -> bool:
         return False
 
 
+def stoppable_generation(cosy_model, stopped: set) -> None:
+    """Let a CosyVoice generation be cut short by its uuid.
+
+    CosyVoice's tts() runs the LM on a thread of its own (llm_job) and, streaming, yields audio
+    while it runs. A stream closed mid-sentence (a listener talking over the voice) leaves that
+    generator suspended: its llm_job thread is never joined and keeps decoding, now outside the
+    engine lock. The next request then ran the same LM at the same time; live on 2026-12-13
+    one of the two threads crashed (hidden_states is None) and the other waited forever for an
+    end that never came, until its client timed out 120 s later.
+    """
+    llm = cosy_model.llm
+    original = llm.inference
+    if getattr(original, "stoppable", False):
+        return
+
+    def inference(*args, uuid=None, **kwargs):
+        for token in original(*args, uuid=uuid, **kwargs):
+            if uuid in stopped:
+                return
+            yield token
+
+    inference.stoppable = True
+    llm.inference = inference
+
+
+def halt_orphans(cosy_model, stopped: set, timeout_s: float = 20.0) -> None:
+    """Stop every LM generation still running and wait for its thread, then drop what it left.
+
+    A stream that ran to the end has none: tts() joined its thread and cleared its state.
+    """
+    pending = [uuid for uuid, ended in list(cosy_model.llm_end_dict.items()) if not ended]
+    stopped.update(pending)
+    for thread in threading.enumerate():
+        if thread is not threading.current_thread() and thread.name.endswith("(llm_job)"):
+            thread.join(timeout_s)
+    # Every per-generation dict tts() keeps (which ones differs between CosyVoice2 and 3).
+    states = [value for value in vars(cosy_model).values() if isinstance(value, dict)]
+    for uuid in list(cosy_model.llm_end_dict):
+        for state in states:
+            state.pop(uuid, None)
+    stopped.clear()
+    if pending:
+        LOG.info("stopped %d LM generation(s) left by a closed stream", len(pending))
+
+
 class Engine:
     def __init__(self) -> None:
         self.model = None
@@ -268,6 +313,8 @@ class Engine:
         self.model_dir: Optional[str] = None
         self.accel: dict = {}
         self.base_hop = 25
+        # uuids of CosyVoice generations to cut short (stoppable_generation, halt_orphans).
+        self.stopped: set[str] = set()
 
     # ---- lifecycle ----
     @property
@@ -342,6 +389,7 @@ class Engine:
 
                 hift.inference = inference.__get__(hift, type(hift))
                 LOG.warning("MPS (experimental): llm/flow fp16 on Metal, hift on the CPU")
+            stoppable_generation(model.model, self.stopped)
             self.model = model
             self.model_dir = model_dir
             self.error = None
@@ -496,8 +544,12 @@ class Engine:
             if self.model is None:
                 raise HTTPException(503, "model not loaded")
             set_seed(seed)
-            for piece in self._chunks(text, wav, prompt_text, instruct, mode, 1.0, stream=True):
-                yield piece.squeeze(0).clamp(-1.0, 1.0).float().cpu().numpy()
+            try:
+                for piece in self._chunks(text, wav, prompt_text, instruct, mode, 1.0, stream=True):
+                    yield piece.squeeze(0).clamp(-1.0, 1.0).float().cpu().numpy()
+            finally:
+                # Still under the lock: a stream closed early must not leave its LM running.
+                halt_orphans(self.model.model, self.stopped)
 
     @property
     def sample_rate(self) -> int:
