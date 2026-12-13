@@ -18,9 +18,24 @@ VOICED_FRICATIVE_LEADS = (
 )
 
 
+# Voiceless fricatives and /h/ are broadband noise, which is what the breath detector looks
+# for: splicing "the breath" out of "Sure" or "Hello" removes the consonant ("ure", "ello").
+VOICELESS_LEADS = ("s", "f", "h", "ph", "th")
+
+
+def _lead(text: str) -> str:
+    return text.lstrip(" \t\r\n\"'“”‘’([{-").lower()
+
+
 def starts_with_voiced_fricative(text: str) -> bool:
-    lead = text.lstrip(" \t\r\n\"'“”‘’([{-").lower()
-    return lead.startswith(VOICED_FRICATIVE_LEADS)
+    return _lead(text).startswith(VOICED_FRICATIVE_LEADS)
+
+
+def starts_with_voiceless_fricative(text: str) -> bool:
+    lead = _lead(text)
+    if starts_with_voiced_fricative(text):
+        return False
+    return lead.startswith(VOICELESS_LEADS) or (lead[:1] == "c" and lead[1:2] in ("e", "i", "y"))
 
 
 def trim_lead_breath(samples: np.ndarray, text: str, sample_rate: int = SAMPLE_RATE) -> tuple[np.ndarray, int]:
@@ -35,7 +50,7 @@ def trim_lead_breath(samples: np.ndarray, text: str, sample_rate: int = SAMPLE_R
     high = spectrum[:, 4000 // (sample_rate // window):].sum(axis=1)
     share = high / (spectrum.sum(axis=1) + 1e-12)
     voiced = (share < .25) & (rms > .02)
-    breath = next((i for i in range(1, 12) if share[i] > .35 and rms[i] > .006), -1)
+    breath = next((i for i in range(1, min(12, limit)) if share[i] > .35 and rms[i] > .006), -1)
     if breath < 1:
         return samples, 0
     onset = next((i for i in range(breath, limit - 2)
@@ -46,6 +61,9 @@ def trim_lead_breath(samples: np.ndarray, text: str, sample_rate: int = SAMPLE_R
         onset = breath
     elif onset - breath > 30:
         return samples, 0
+    if starts_with_voiceless_fricative(text):
+        # Drop only the glottal grunt before the noise: the noise may be the consonant itself.
+        onset = breath
     keep = breath * window if starts_with_voiced_fricative(text) else 0
     cut = onset * window - window // 2
     half = window // 2
