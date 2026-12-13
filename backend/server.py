@@ -31,11 +31,13 @@ beyond timings and text lengths.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import json
 import logging
 import os
+import queue
 import random
 import re
 import subprocess
@@ -109,6 +111,33 @@ TRT_PLAN = "flow.decoder.estimator.fp16.mygpu.plan"
 # one waits for 4x as many tokens before its first chunk; the studio resets it per call. The
 # generator also polls with time.sleep(0.1) between chunks; STUDIO_TTS_STREAM_POLL_S shortens it.
 STREAM_POLL_S = float(os.environ.get("STUDIO_TTS_STREAM_POLL_S", "0.1"))
+# A streamed synthesis whose client has not taken a chunk for this long is abandoned: the worker
+# stops and releases the engine lock (see tts_stream). A local client takes each chunk at once.
+STREAM_ABANDON_S = float(os.environ.get("STUDIO_TTS_STREAM_ABANDON_S", "5"))
+
+
+_EMPTY = object()
+
+
+def _take(pieces: "queue.Queue"):
+    """One item, or _EMPTY after a short wait, so a cancelled reader leaves no thread blocked."""
+    try:
+        return pieces.get(timeout=0.25)
+    except queue.Empty:
+        return _EMPTY
+
+
+def _offer(pieces: "queue.Queue", item) -> None:
+    """Put without blocking forever: a queue nobody reads is dropped from the front."""
+    while True:
+        try:
+            pieces.put_nowait(item)
+            return
+        except queue.Full:
+            try:
+                pieces.get_nowait()
+            except queue.Empty:
+                pass
 
 
 def accel_kwargs(cv3: bool, cuda: bool, model_dir: str) -> dict:
@@ -593,18 +622,71 @@ def tts_stream(req: TTSRequest):
     seed = req.seed if req.seed is not None else random.randint(0, 2**31 - 1)
     sr = engine.sample_rate
 
-    def body():
-        started = time.monotonic()
-        first = None
-        samples = 0
-        for chunk in engine.synthesize_stream(req.text, wav, req.prompt_text, req.instruct, mode, seed):
-            if first is None:
-                first = time.monotonic() - started
-            samples += len(chunk)
-            yield np.clip(chunk * 32767, -32768, 32767).astype("<i2").tobytes()
-        elapsed = time.monotonic() - started
-        LOG.info("tts/stream mode=%s chars=%d seed=%d -> %.2fs audio, first chunk %.3fs, total %.2fs",
-                 mode, len(req.text), seed, samples / sr, first or 0.0, elapsed)
+    # Synthesis runs on its own thread, which holds the engine lock and hands chunks over a
+    # small queue. A client that hangs up mid-sentence (a listener talking over the voice) used
+    # to leave this body generator suspended with the lock held: Starlette stops iterating a
+    # sync body on disconnect but does not close it, so every later request waited forever.
+    # Now the worker stops as soon as the body is closed, and on its own once nobody has taken
+    # a chunk for STREAM_ABANDON_S, so the lock is released either way.
+    stop = threading.Event()
+    pieces: queue.Queue = queue.Queue(maxsize=4)
+    stats = {"first": None, "samples": 0, "started": time.monotonic()}
+
+    def hand(item) -> bool:
+        """Queue one item for the body; False once the client is gone (closed or silent)."""
+        waited = 0.0
+        while not stop.is_set():
+            try:
+                pieces.put(item, timeout=0.1)
+                return True
+            except queue.Full:
+                waited += 0.1
+                if waited >= STREAM_ABANDON_S:
+                    stop.set()
+        return False
+
+    def work():
+        chunks = engine.synthesize_stream(req.text, wav, req.prompt_text, req.instruct, mode, seed)
+        last = None
+        try:
+            for chunk in chunks:
+                if stats["first"] is None:
+                    stats["first"] = time.monotonic() - stats["started"]
+                stats["samples"] += len(chunk)
+                if not hand(chunk):
+                    break
+        except BaseException as error:  # handed to the body, which raises it in the response
+            last = error
+        finally:
+            chunks.close()  # same thread as the iteration: exits `with engine.lock`
+            if last is not None:
+                hand(last)
+            # The end marker must not push out audio still waiting to be sent; once the client
+            # is gone nothing is waiting for it, so it may displace whatever is left.
+            if not hand(None):
+                _offer(pieces, None)
+            LOG.info("tts/stream mode=%s chars=%d seed=%d -> %.2fs audio, first chunk %.3fs, total %.2fs%s",
+                     mode, len(req.text), seed, stats["samples"] / sr, stats["first"] or 0.0,
+                     time.monotonic() - stats["started"],
+                     ", stopped early (client gone)" if stop.is_set() else "")
+
+    async def body():
+        # Async on purpose: when the client hangs up, Starlette cancels the response task, and
+        # the cancellation lands here, in the wait for the next chunk, so `finally` stops the
+        # worker at once instead of letting it finish a sentence nobody will hear.
+        threading.Thread(target=work, daemon=True, name="tts-stream").start()
+        try:
+            while True:
+                item = await asyncio.to_thread(_take, pieces)
+                if item is _EMPTY:
+                    continue
+                if item is None:
+                    return
+                if isinstance(item, BaseException):
+                    raise item
+                yield np.clip(item * 32767, -32768, 32767).astype("<i2").tobytes()
+        finally:
+            stop.set()
 
     return StreamingResponse(body(), media_type="application/octet-stream", headers={
         "x-model": engine.model_id,
