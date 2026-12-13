@@ -243,6 +243,18 @@ def soundfile_load_wav() -> None:
             mod.load_wav = load_wav
 
 
+def normalizes(frontend, text: str) -> bool:
+    """Whether CosyVoice's text normalizer can take `text`. wetext raises on a sign or symbol
+    glued to a number ("+0.89", "−0.73", "10⁻⁷", "¥500") and turns some whole sentences (one
+    holding a URL) into nothing; both used to end the request with HTTP 500. When it cannot, the
+    text is synthesized without normalization rather than not at all."""
+    try:
+        return bool("".join(frontend.text_normalize(text, split=True)).strip())
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("text normalizer failed (%s); synthesizing the raw text", type(exc).__name__)
+        return False
+
+
 class Engine:
     def __init__(self) -> None:
         self.model = None
@@ -439,16 +451,19 @@ class Engine:
         if IS_CV3 and mode == "zero_shot":
             spk_prompt = f"{CV3_SYSTEM}<|endofprompt|>{spk_prompt}"
         spk = self.speaker_id(wav, spk_prompt)
+        text_frontend = normalizes(frontend, text)
         if mode == "zero_shot":
-            outputs = model.inference_zero_shot(text, "", str(wav), zero_shot_spk_id=spk, stream=stream, speed=speed)
+            outputs = model.inference_zero_shot(text, "", str(wav), zero_shot_spk_id=spk, stream=stream, speed=speed,
+                                                text_frontend=text_frontend)
         elif mode == "cross_lingual":
             cl_text = f"{CV3_SYSTEM}<|endofprompt|>{text}" if IS_CV3 else text
-            outputs = model.inference_cross_lingual(cl_text, str(wav), zero_shot_spk_id=spk, stream=stream, speed=speed)
+            outputs = model.inference_cross_lingual(cl_text, str(wav), zero_shot_spk_id=spk, stream=stream, speed=speed,
+                                                    text_frontend=text_frontend)
         else:
             base = self._instruct_base(spk, instruct.strip(), prompt_text, keep_ref=mode == "instruct_ref")
 
             def instruct_outputs():
-                for segment in frontend.text_normalize(text, split=True):
+                for segment in frontend.text_normalize(text, split=True, text_frontend=text_frontend):
                     model_input = {**base}
                     model_input["text"], model_input["text_len"] = frontend._extract_text_token(segment)
                     yield from model.model.tts(**model_input, stream=stream, speed=speed)

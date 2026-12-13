@@ -38,3 +38,21 @@ def test_which_leads_are_voiceless():
     assert not starts_with_voiceless_fricative("The cat")
     assert not starts_with_voiceless_fricative("cat")
     assert not starts_with_voiceless_fricative("Okay")
+
+
+def test_a_text_the_normalizer_rejects_is_synthesized_raw():
+    import sys
+    import types
+
+    sys.modules.setdefault("torch", types.ModuleType("torch"))
+    from server import normalizes  # noqa: E402
+
+    class Frontend:
+        def text_normalize(self, text, split=True, text_frontend=True):
+            if "+0" in text:
+                raise AssertionError
+            return [] if "://" in text else [text]
+
+    assert normalizes(Frontend(), "Hello there.")
+    assert not normalizes(Frontend(), "It grew by +0.89 GiB.")
+    assert not normalizes(Frontend(), "Open wss://example.com/v2.")
