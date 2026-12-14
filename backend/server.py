@@ -590,6 +590,9 @@ class VCRequest(BaseModel):
     source_audio: str
     reference_audio: str
     speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    # Also return the source's speech tokens (x-source-tokens, comma-separated): the LM-level
+    # target a preference pair can use.
+    tokens: bool = False
 
 
 class PrepareRequest(BaseModel):
@@ -714,9 +717,13 @@ def vc(req: VCRequest):
     elapsed = time.monotonic() - started
     duration = len(samples) / sr
     LOG.info("vc -> %.2fs audio in %.2fs", duration, elapsed)
-    return Response(content=wav_bytes(samples, sr), media_type="audio/wav",
-                    headers={"x-model": engine.model_id, "x-sample-rate": str(sr),
-                             "x-audio-duration": f"{duration:.3f}", "x-elapsed-seconds": f"{elapsed:.3f}"})
+    headers = {"x-model": engine.model_id, "x-sample-rate": str(sr),
+               "x-audio-duration": f"{duration:.3f}", "x-elapsed-seconds": f"{elapsed:.3f}"}
+    if req.tokens:
+        with engine.lock:
+            token, _ = engine.model.frontend._extract_speech_token(str(source))
+        headers["x-source-tokens"] = ",".join(str(int(t)) for t in token.flatten().tolist())
+    return Response(content=wav_bytes(samples, sr), media_type="audio/wav", headers=headers)
 
 
 @app.post("/v1/tts/stream")
