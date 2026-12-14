@@ -26,7 +26,7 @@ endpoints (`backend/server.py`):
 | Method | Route | Body / result |
 |--------|-------|---------------|
 | POST | `/v1/tts` | `{text, reference_audio, prompt_text, instruct, speed, seed, mode, trim_breath}` → wav; headers `x-model`, `x-sample-rate`, `x-audio-duration`, `x-elapsed-seconds`, `x-seed`, `x-mode`, `x-trimmed-ms` |
-| POST | `/v1/vc` | `{source_audio, reference_audio, speed}` → wav: the source's words and pronunciation (its speech tokens) in the reference's voice (flow only, no LM) |
+| POST | `/v1/vc` | `{source_audio, reference_audio, speed, tokens}` → wav: the source's words and pronunciation (its speech tokens) in the reference's voice (flow only, no LM); `tokens` adds `x-source-tokens` |
 | POST | `/v1/prepare` | `{source_audio, out_wav, transcript?, language, max_seconds, process}` → `{prompt_wav, transcript, transcript_source, duration, language, segment}` |
 | GET | `/health` | `{ready, loading, error, model, device, gpu_free_gib, cached_speakers}` |
 | POST | `/v1/load`, `/v1/unload` | load / free the model |
@@ -98,6 +98,7 @@ POST `/api/arena/votes`. Same seed across variants isolates the effect of the in
 - `data/arena-rounds.json`, `data/arena-votes.jsonl` — preference data
 - `public/audio/uploads/` (sources + prepared prompts), `generated/`, `arena/`
 - `data/visitor-sessions.json` — visitor-gate requests (visitor metadata; kept 7 days after settling)
+- `VISITOR_ALERTS` (env, `on`/`off`, default on) — kill switch for all visitor alerting (Grafana gauge and OnCall); `off` keeps the gate but notifies nobody
 - `ONCALL_WEBHOOK_URL` (env, optional) — Grafana OnCall webhook that pages the owner for each visitor request; `scripts/oncall-visitor-gate.mjs` creates it
 
 Reference audio and everything synthesized from it are personal. Never commit, upload or
