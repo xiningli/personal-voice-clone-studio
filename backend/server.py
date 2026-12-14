@@ -551,6 +551,21 @@ class Engine:
                 # Still under the lock: a stream closed early must not leave its LM running.
                 halt_orphans(self.model.model, self.stopped)
 
+    def convert(self, source: Path, wav: Path, speed: float = 1.0) -> np.ndarray:
+        """Voice conversion: `source` turned into speech tokens (what is said and how it is
+        pronounced) and rendered by the flow model in the voice of the reference clip `wav`.
+        No text and no LM: the words and their pronunciation are the source's, the timbre is the
+        reference's."""
+        import torch
+
+        with self.lock:
+            if self.model is None:
+                raise HTTPException(503, "model not loaded")
+            pieces = [out["tts_speech"] for out in self.model.inference_vc(str(source), str(wav), stream=False, speed=speed)]
+        if not pieces:
+            raise HTTPException(500, "the model produced no audio")
+        return torch.cat(pieces, dim=1).squeeze(0).clamp(-1.0, 1.0).float().cpu().numpy()
+
     @property
     def sample_rate(self) -> int:
         return int(getattr(self.model, "sample_rate", SAMPLE_RATE)) if self.model is not None else SAMPLE_RATE
@@ -569,6 +584,12 @@ class TTSRequest(BaseModel):
     seed: Optional[int] = None
     mode: Mode = "auto"
     trim_breath: bool = True
+
+
+class VCRequest(BaseModel):
+    source_audio: str
+    reference_audio: str
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)
 
 
 class PrepareRequest(BaseModel):
@@ -670,6 +691,32 @@ def tts(req: TTSRequest):
             "x-trimmed-ms": str(trimmed_ms),
         },
     )
+
+
+@app.post("/v1/vc")
+def vc(req: VCRequest):
+    """Say what `source_audio` says, pronounced the way it is pronounced there, in the voice of
+    `reference_audio`. At most 30 s of source (the speech tokenizer's limit)."""
+    source, wav = Path(req.source_audio), Path(req.reference_audio)
+    for path in (source, wav):
+        if not path.is_file():
+            raise HTTPException(400, f"audio not found: {path}")
+    if not engine.ready:
+        engine.load()
+        if not engine.ready:
+            raise HTTPException(503, engine.error or "model failed to load")
+    started = time.monotonic()
+    try:
+        samples = engine.convert(source, wav, req.speed)
+    except AssertionError:
+        raise HTTPException(422, "the source is longer than 30 s")
+    sr = engine.sample_rate
+    elapsed = time.monotonic() - started
+    duration = len(samples) / sr
+    LOG.info("vc -> %.2fs audio in %.2fs", duration, elapsed)
+    return Response(content=wav_bytes(samples, sr), media_type="audio/wav",
+                    headers={"x-model": engine.model_id, "x-sample-rate": str(sr),
+                             "x-audio-duration": f"{duration:.3f}", "x-elapsed-seconds": f"{elapsed:.3f}"})
 
 
 @app.post("/v1/tts/stream")
