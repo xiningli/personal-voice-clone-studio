@@ -26,6 +26,7 @@ endpoints (`backend/server.py`):
 | Method | Route | Body / result |
 |--------|-------|---------------|
 | POST | `/v1/tts` | `{text, reference_audio, prompt_text, instruct, speed, seed, mode, trim_breath}` → wav; headers `x-model`, `x-sample-rate`, `x-audio-duration`, `x-elapsed-seconds`, `x-seed`, `x-mode`, `x-trimmed-ms` |
+| POST | `/v1/vc` | `{source_audio, reference_audio, speed}` → wav: the source's words and pronunciation (its speech tokens) in the reference's voice (flow only, no LM) |
 | POST | `/v1/prepare` | `{source_audio, out_wav, transcript?, language, max_seconds, process}` → `{prompt_wav, transcript, transcript_source, duration, language, segment}` |
 | GET | `/health` | `{ready, loading, error, model, device, gpu_free_gib, cached_speakers}` |
 | POST | `/v1/load`, `/v1/unload` | load / free the model |
