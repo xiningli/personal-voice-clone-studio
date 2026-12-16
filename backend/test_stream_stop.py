@@ -60,3 +60,20 @@ def test_the_patch_is_applied_once_and_leaves_finished_streams_alone():
     assert model.llm.inference is patched
     halt_orphans(model, stopped)  # nothing running: a no-op
     assert stopped == set()
+
+
+class FailingLLM:
+    def inference(self, text=None, uuid=None):
+        yield 1
+        raise RuntimeError("CUDA out of memory")
+
+
+def test_a_failed_generation_ends_and_is_kept_for_the_request():
+    model, stopped, failures = FakeModel(), set(), []
+    model.llm = FailingLLM()
+    stoppable_generation(model, stopped, failures)
+    model.start("b").join(2)
+    # tts() polls llm_end_dict: it must be set, or the request waits forever under the lock.
+    assert model.llm_end_dict["b"] is True
+    assert model.tts_speech_token_dict["b"] == [1]
+    assert [str(exc) for exc in failures] == ["CUDA out of memory"]
