@@ -255,7 +255,7 @@ def normalizes(frontend, text: str) -> bool:
         return False
 
 
-def stoppable_generation(cosy_model, stopped: set) -> None:
+def stoppable_generation(cosy_model, stopped: set, failures: list | None = None) -> None:
     """Let a CosyVoice generation be cut short by its uuid.
 
     CosyVoice's tts() runs the LM on a thread of its own (llm_job) and, streaming, yields audio
@@ -264,6 +264,11 @@ def stoppable_generation(cosy_model, stopped: set) -> None:
     engine lock. The next request then ran the same LM at the same time; live on 2026-12-13
     one of the two threads crashed (hidden_states is None) and the other waited forever for an
     end that never came, until its client timed out 120 s later.
+
+    A generation that raises (CUDA out of memory on a full card) ended its llm_job thread without
+    setting llm_end_dict, so tts() polled for the end forever while holding the engine lock, and
+    every later request queued behind it (live, 2026-12-15). The error now ends the generation
+    normally, so tts() returns, and is kept in `failures` for the request to raise.
     """
     llm = cosy_model.llm
     original = llm.inference
@@ -271,10 +276,20 @@ def stoppable_generation(cosy_model, stopped: set) -> None:
         return
 
     def inference(*args, uuid=None, **kwargs):
-        for token in original(*args, uuid=uuid, **kwargs):
-            if uuid in stopped:
-                return
-            yield token
+        try:
+            for token in original(*args, uuid=uuid, **kwargs):
+                if uuid in stopped:
+                    return
+                yield token
+        except Exception as exc:  # noqa: BLE001 - handed to the request, which raises it
+            LOG.exception("LM generation failed")
+            if failures is not None:
+                failures.append(exc)
+            try:
+                import torch
+                torch.cuda.empty_cache()  # give back what the failed step allocated
+            except Exception:  # noqa: BLE001
+                pass
 
     inference.stoppable = True
     llm.inference = inference
@@ -315,6 +330,8 @@ class Engine:
         self.base_hop = 25
         # uuids of CosyVoice generations to cut short (stoppable_generation, halt_orphans).
         self.stopped: set[str] = set()
+        # Errors raised inside CosyVoice's LM thread, for the request that started it to raise.
+        self.failures: list[BaseException] = []
 
     # ---- lifecycle ----
     @property
@@ -389,7 +406,7 @@ class Engine:
 
                 hift.inference = inference.__get__(hift, type(hift))
                 LOG.warning("MPS (experimental): llm/flow fp16 on Metal, hift on the CPU")
-            stoppable_generation(model.model, self.stopped)
+            stoppable_generation(model.model, self.stopped, self.failures)
             self.model = model
             self.model_dir = model_dir
             self.error = None
@@ -517,8 +534,15 @@ class Engine:
                     yield from model.model.tts(**model_input, stream=stream, speed=speed)
 
             outputs = instruct_outputs()
+        self.failures.clear()
         for out in outputs:
+            if self.failures:
+                break
             yield out["tts_speech"]
+        if self.failures:
+            failure = self.failures[0]
+            self.failures.clear()
+            raise RuntimeError(f"synthesis failed: {type(failure).__name__}") from failure
 
     def synthesize(self, text: str, wav: Path, prompt_text: str, instruct: str, mode: Mode,
                    speed: float, seed: int) -> tuple[np.ndarray, str]:
